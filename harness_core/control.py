@@ -318,9 +318,20 @@ class ManagedRuntime:
             return result
         return self._op("list_tasks", scoped)
 
-    def claim(self, task_id, expected):
+    def claim(self, task_id, expected, *, execution_policy=None):
         def claim(db, p, task, a):
             self._plane._participants(db, a, task)
+            # Check and claim in the same transaction: an H1 caller must not
+            # race past configuration of a pinned H2 task.
+            from harness_core.execution import ExecutionLedger, RunPolicy, _schema
+            _schema(db)
+            run = db.execute("SELECT 1 FROM execution_runs WHERE task_id=?", (task.id,)).fetchone()
+            if run:
+                if not isinstance(execution_policy, RunPolicy):
+                    raise PermissionError("H2 claim requires pinned execution policy")
+                ExecutionLedger._pin(db, task, execution_policy)
+            elif execution_policy is not None:
+                raise PermissionError("configure H2 execution first")
             self._plane._runtime.claim(task.id, expected)
         return self._task_op("claim", task_id, "worker", claim)
 

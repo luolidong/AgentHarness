@@ -32,6 +32,9 @@ class DeepHarnessAgent(GraphDriver):
 
         return execute
 
+    def _budget_middleware(self, task):
+        return []
+
     def _graph(self, task, checkpointer):
         plugin = self.store.plugin_for(task)
         tools = [self._tool(task, spec) for spec in plugin.tools if spec.name in task.allowed_tools]
@@ -40,13 +43,13 @@ class DeepHarnessAgent(GraphDriver):
             "name": "general-purpose", "description": "Qualitative analysis only",
             "system_prompt": "You have no business tools. Analyze claims and uncertainty only.",
             "tools": [], "interrupt_on": {},
-            "middleware": [ModelCallLimitMiddleware(run_limit=4, exit_behavior="error")],
+            "middleware": [ModelCallLimitMiddleware(run_limit=4, exit_behavior="error"), *self._budget_middleware(task)],
         }]
         for spec in plugin.subagents:
             subagents.append({"name": spec.name, "description": spec.description,
                               "system_prompt": spec.instructions,
                               "tools": [], "interrupt_on": {},
-                              "middleware": [ModelCallLimitMiddleware(run_limit=4, exit_behavior="error")]})
+                              "middleware": [ModelCallLimitMiddleware(run_limit=4, exit_behavior="error"), *self._budget_middleware(task)]})
         return create_deep_agent(
             model=self.model, tools=tools,
             system_prompt=("You are a bounded task agent. Use only authorized tools. Each business "
@@ -58,7 +61,7 @@ class DeepHarnessAgent(GraphDriver):
             backend=StateBackend(), skills=["/skills/"],
             permissions=[FilesystemPermission(operations=["write"], paths=["/skills/**"], mode="deny")],
             subagents=subagents,
-            middleware=[ModelCallLimitMiddleware(thread_limit=12, run_limit=8, exit_behavior="error")],
+            middleware=[ModelCallLimitMiddleware(thread_limit=12, run_limit=8, exit_behavior="error"), *self._budget_middleware(task)],
             interrupt_on={s.name: {"allowed_decisions": ["approve", "reject"]}
                           for s in plugin.tools if s.name in task.allowed_tools} or None,
             checkpointer=checkpointer,
@@ -113,6 +116,18 @@ class ManagedDeepHarnessAgent(DeepHarnessAgent):
             raise ValueError("managed runtime required")
         super().__init__(runtime, checkpoint_path, model)
 
+    def _check_engine(self, task_id, expected=None):
+        from harness_core.execution import ExecutionLedger
+        ExecutionLedger(self.store).require_legacy(task_id)
+
+    def _run(self, task_id, expected):
+        self._check_engine(task_id, expected)
+        return super()._run(task_id, expected)
+
+    def pending(self, task_id):
+        self._check_engine(task_id)
+        return super().pending(task_id)
+
     def decide(self, task_id, approval: ApprovalRequest, *, approve: bool):
         if not isinstance(approval, ApprovalRequest) or approval.task_id != task_id:
             raise ValueError("return the exact inspected approval request")
@@ -121,3 +136,72 @@ class ManagedDeepHarnessAgent(DeepHarnessAgent):
 
     def _record_decision(self, task_id, pending, approve):
         self.store.confirm_decision(pending, approve=approve)
+
+
+class BudgetedDeepHarnessAgent(ManagedDeepHarnessAgent):
+    """Actual Deep Agents graph using the H2 accounting/byte budget middleware.
+
+    Host supplies the model object for the pinned route; provider-specific
+    tokenizer, total billing and maximum-token semantics require live validation.
+    """
+    def __init__(self, runtime, checkpoint_path, model, policy):
+        from harness_core.execution import ExecutionLedger, ModelGateway, RunPolicy
+        if not isinstance(policy, RunPolicy) or policy.adapter != "deep-agents":
+            raise ValueError("deep-agents run policy required")
+        super().__init__(runtime, checkpoint_path, model)
+        self.policy = policy
+        self.ledger = ExecutionLedger(runtime)
+        self.gateway = ModelGateway(self.ledger, policy)
+
+    def _check_engine(self, task_id, expected=None):
+        if expected == "created":
+            self.ledger.configure(task_id, self.policy)
+        else:
+            self.ledger.require(task_id, self.policy)
+
+    def _claim(self, task_id, expected):
+        self.store.claim(task_id, expected, execution_policy=self.policy)
+
+    def _budget_middleware(self, task):
+        from langchain.agents.middleware import AgentMiddleware
+        from langchain_core.utils.function_calling import convert_to_openai_tool
+
+        gateway, policy = self.gateway, self.policy
+
+        class NoImplicitSummarization(AgentMiddleware):
+            # Replace the pinned Deep Agents default middleware by its public
+            # slot name. It can otherwise call a summarizer directly, outside
+            # the model-call accounting path, or retry provider overflow.
+            @property
+            def name(self):
+                return "SummarizationMiddleware"
+
+            def wrap_model_call(self, request, handler):
+                return handler(request)
+
+        class AccountModelCall(AgentMiddleware):
+            def wrap_model_call(self, request, handler):
+                def message_data(message):
+                    return message.model_dump(mode="json", exclude={"response_metadata", "id"})
+
+                envelope = {
+                    "system": message_data(request.system_message) if request.system_message else None,
+                    "messages": [message_data(m) for m in request.messages],
+                    "tools": [convert_to_openai_tool(t) for t in request.tools],
+                    "max_output_tokens": policy.max_output_tokens,
+                }
+
+                def invoke():
+                    settings = {**request.model_settings, "max_tokens": policy.max_output_tokens}
+                    response = handler(request.override(model_settings=settings))
+                    messages = response.result
+                    reported = [m.usage_metadata for m in messages if isinstance(m, AIMessage)]
+                    input_tokens = output_tokens = None
+                    if reported and all(u is not None for u in reported):
+                        input_tokens = sum(u["input_tokens"] for u in reported)
+                        output_tokens = sum(u["output_tokens"] for u in reported)
+                    return response, {"messages": [message_data(m) for m in messages]}, input_tokens, output_tokens
+
+                return gateway.call(task.id, envelope, invoke)
+
+        return [NoImplicitSummarization(), AccountModelCall()]

@@ -2,7 +2,7 @@
 
 **以通用企业级 Agent Harness 为产品，以量化研究为参考业务插件。** 框架不依赖量化领域；业务、模型与持久化实现通过明确的边界组合，不在 Runtime 内编写业务分支。
 
-当前版本：`0.7.0`（H1 单机企业控制平面）。企业级是建设目标，目前仍为可信 Host 管理的单机研发框架，不是生产安全沙箱。
+当前版本：`0.8.0`（H2 双执行器、模型网关及上下文工程单机切片）。企业级是建设目标，目前仍为可信 Host 管理的单机研发框架，不是生产安全沙箱。
 
 ## 通用能力
 
@@ -14,7 +14,22 @@
 - 量化研究插件与离线工单分析插件共用同一 Runtime、存储和图。
 - H1 受管模式：持久化身份/租户、四类角色、版本和工具级授权、任务分配、独立审批、凭证过期/撤销、租户任务限额、身份审计。
 
-## 快速开始：企业控制平面
+## 快速开始：H2 通用 Agent 执行层
+
+```bash
+python -m examples.execution_demo --plugin support --decision approve
+python -m examples.execution_demo --plugin quant --decision approve
+python -m examples.execution_demo --plugin support --decision reject
+# 可选真实 Deep Agents / LangGraph 图（脚本化模型）
+python -m pip install -r requirements-agent.lock
+python -m examples.execution_demo --adapter deep-agents --plugin quant --decision approve
+```
+
+两种执行后端共用 H1 控制平面与 H2 持久化模型预算、请求哈希、延迟和用量账本。Structured Agent 无 SDK 依赖，支持结构化计划、任务级记忆与有界上下文；Deep Agents 保留原生图和虚拟文件系统，主/子智能体共用账本，禁用未纳入预算的默认模型摘要。可通过 `LangChainJsonProvider` 注入 Host 选择的兼容聊天模型，不包含供应商凭证或真实 API 请求。模型路由、执行器、预算锁定到任务。价格由 Host 配置，字节量用于估算 token 预留，不是实际供应商账单。
+
+详见 [H2 执行层与模型网关](docs/execution-layer.md)。
+
+## H1 快速开始：企业控制平面
 
 Python 3.11+，从项目根目录运行：
 
@@ -61,7 +76,10 @@ python -m unittest discover -s tests -v
 flowchart TD
     H[Trusted Host / Scoped Session API] --> CP[ControlPlane: identity / tenancy / review]
     CP --> R[Generic Harness Runtime]
-    A[Managed Deep Agents adapter] --> CP
+    E[Structured Agent / Deep Agents adapter] --> MG[Model Gateway / durable budget]
+    E --> CP
+    MG --> S
+    MG --> M[Host-selected model]
     R --> P[Task policy / approval / budget]
     R --> G[Versioned plugin registry]
     R --> S[TaskRepository / SQLite]
@@ -69,11 +87,12 @@ flowchart TD
     G --> T[Support ticket plugin]
     G --> B[Future business plugins]
     Q --> D[Deterministic quant domain]
-    A --> C[Graph checkpoint]
+    E --> C[Graph checkpoint / task-local memory]
 ```
 
 ```text
 harness_core/
+  execution.py       # H2 model gateway, adapter protocol, usage ledger
   control.py         # H1 tenant, identity, policy, independent review
   contracts.py       # Tool / Skill / Subagent / Plugin / Task
   registry.py        # Host-controlled version selection
@@ -144,4 +163,4 @@ python -m examples.m4_paper demo
 
 ## 边界及未完成项
 
-当前仅支持可信 Host 注册的只读、确定性、有限执行插件，不加载不可信代码。H1 提供单机应用层身份、授权、租户与审批隔离；尚无 OIDC/SSO、独立租户数据库、进程隔离、凭证服务、外部副作用工具、分布式执行或高可用，不是生产安全边界。插件 Manifest 哈希固定声明，不代替代码签名。Deep Agents 为第一个可选适配器，不代表已经验证其他 Agent 后端。量化案例无真实资金和券商能力，30 天连续纸面运行尚未完成，不作为通用框架交付门槛。详见新版路线图。
+当前仅支持可信 Host 注册的只读、确定性、有限执行插件，不加载不可信代码。H1 提供单机应用层身份、授权、租户与审批隔离；尚无 OIDC/SSO、独立租户数据库、进程隔离、凭证服务、外部副作用工具、分布式执行或高可用，不是生产安全边界。插件 Manifest 哈希固定声明，不代替代码签名。H2 已验证真实 Deep Agents 图及独立 Structured Agent；LangChain JSON 模型桥接使用脚本化模型验证，未验证任何真实模型供应商的可靠性、延迟与实际 token/费用。当前记忆只在任务内持久化，未实现跨任务语义检索。量化案例无真实资金和券商能力，30 天连续纸面运行尚未完成，不作为通用框架交付门槛。详见新版路线图。

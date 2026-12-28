@@ -45,8 +45,11 @@ class GraphDriver:
             self.store.finish(task.id, "succeeded", answer)
         return self.store.get_task(task.id)
 
-    def _run(self, task_id: str, expected: str) -> Any:
+    def _claim(self, task_id, expected):
         self.store.claim(task_id, expected)
+
+    def _run(self, task_id: str, expected: str) -> Any:
+        self._claim(task_id, expected)
         try:
             task = self.store.get_task(task_id)
             with SqliteSaver.from_conn_string(self.checkpoint_path) as saver:
@@ -88,7 +91,7 @@ class GraphDriver:
             raise ValueError("approval does not match the pending tool call")
         if approve and pending.calls_remaining <= 0:
             raise PermissionError("tool budget exhausted; reject the pending call")
-        self.store.claim(task_id, "waiting_approval")
+        self._claim(task_id, "waiting_approval")
         try:
             task = self.store.get_task(task_id)
             with SqliteSaver.from_conn_string(self.checkpoint_path) as saver:
