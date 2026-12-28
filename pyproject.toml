@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quant-harness"
-version = "0.9.0"
+version = "0.10.0"
 description = "Domain-neutral Agent Harness with pluggable business capabilities"
 requires-python = ">=3.11"
 dependencies = []
@@ -13,6 +13,7 @@ dependencies = []
 harness-service = "harness_service.__main__:main"
 
 [project.optional-dependencies]
+postgres = ["psycopg[binary]==3.2.10"]
 agent = [
     "deepagents==0.7.58",
     "langchain==1.7.1",

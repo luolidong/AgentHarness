@@ -12,7 +12,7 @@ import re
 from harness_core import ControlPlane, PluginRegistry
 from harness_core.control import _id, _bounded_int, ROLES
 from harness_core.execution import RunPolicy
-from harness_service.queue import ServiceProfile, SQLiteTaskQueue
+from harness_service.queue import ServiceProfile, RelationalTaskQueue
 from harness_service.worker import AdapterCatalog
 
 
@@ -55,9 +55,9 @@ class Deployment:
     tenants: tuple
     principals: tuple
 
-    def open(self, db):
-        plane=ControlPlane(self.registry,db)
-        return plane,SQLiteTaskQueue(plane,self.profiles),self.catalog
+    def open(self, db=None, *, backend=None, initialize=None):
+        plane=ControlPlane(self.registry,db,backend=backend,initialize=initialize)
+        return plane,RelationalTaskQueue(plane,self.profiles),self.catalog
 
     def provision(self,plane):
         tokens={}

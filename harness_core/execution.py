@@ -74,18 +74,18 @@ def _schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS execution_runs(
         task_id TEXT PRIMARY KEY REFERENCES control_assignments(task_id), policy TEXT NOT NULL,
         state TEXT NOT NULL)""")
-    db.execute("""CREATE TABLE IF NOT EXISTS execution_attempts(
+    db.execute(f"""CREATE TABLE IF NOT EXISTS execution_attempts(
         id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES execution_runs(task_id),
         request_hash TEXT NOT NULL, input_bytes INTEGER NOT NULL,
         reserved_input INTEGER NOT NULL, reserved_output INTEGER NOT NULL,
-        reserved_cost INTEGER NOT NULL, status TEXT NOT NULL, latency_ms INTEGER,
+        reserved_cost BIGINT NOT NULL, status TEXT NOT NULL, latency_ms BIGINT,
         reported_input INTEGER, reported_output INTEGER, output_bytes INTEGER,
-        reported_cost INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        reported_cost BIGINT, created_at TEXT NOT NULL DEFAULT (CAST(CURRENT_TIMESTAMP AS TEXT)){db.ordinal})""")
     db.execute("CREATE INDEX IF NOT EXISTS execution_attempt_task ON execution_attempts(task_id)")
 
 
 class ExecutionLedger:
-    """Scoped SQLite ledger; use only an authenticated ManagedRuntime.
+    """Scoped relational ledger; use only an authenticated ManagedRuntime.
     Trace contains hashes and metrics, never prompts, replies, or exception strings.
     """
     def __init__(self, runtime):
@@ -170,7 +170,7 @@ class ExecutionLedger:
             totals = db.execute("""SELECT count(*) AS calls,
                 coalesce(sum(reserved_input + reserved_output),0) AS tokens,
                 coalesce(sum(reserved_cost),0) AS cost,
-                coalesce(sum(status='overrun'),0) AS overrun
+                coalesce(sum(CASE WHEN status='overrun' THEN 1 ELSE 0 END),0) AS overrun
                 FROM execution_attempts WHERE task_id=?""", (task.id,)).fetchone()
             if (totals["overrun"] or totals["calls"] >= policy.max_model_calls
                 or totals["tokens"] + estimated + policy.max_output_tokens > policy.max_total_tokens
@@ -203,7 +203,10 @@ class ExecutionLedger:
         def op(db, task):
             row = self._row(db, task.id)
             state = self._state(row)
-            trace = [dict(r) for r in db.execute("SELECT * FROM execution_attempts WHERE task_id=? ORDER BY rowid", (task.id,))]
+            trace = [dict(r) for r in db.execute(f"""SELECT id,task_id,request_hash,input_bytes,
+                reserved_input,reserved_output,reserved_cost,status,latency_ms,reported_input,reported_output,
+                output_bytes,reported_cost,created_at FROM execution_attempts WHERE task_id=? ORDER BY {db.order_column}""",
+                (task.id,))]
             usage = {
                 "model_calls": len(trace),
                 "reserved_tokens": sum(x["reserved_input"] + x["reserved_output"] for x in trace),
@@ -221,7 +224,7 @@ class ModelGateway:
     """One accounting path for structured providers and native graph middleware.
 
     invoke returns (opaque response, serializable output, reported input, reported output).
-    Network/provider execution occurs outside the SQLite transaction.
+    Network/provider execution occurs outside the database transaction.
     """
     def __init__(self, ledger: ExecutionLedger, policy: RunPolicy):
         self.ledger, self.policy = ledger, policy

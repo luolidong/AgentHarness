@@ -2,7 +2,7 @@
 
 **以通用企业级 Agent Harness 为产品，以量化研究为参考业务插件。** 框架不依赖量化领域；业务、模型与持久化实现通过明确的边界组合，不在 Runtime 内编写业务分支。
 
-当前版本：`0.9.0`（H3a 单机服务化运行平台）。企业级是建设目标，目前仍为可信 Host 管理的单机研发框架，不是生产安全沙箱。
+当前版本：`0.10.0`（H3b-1 SQLite / PostgreSQL 可替换持久化）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
 
 ## 通用能力
 
@@ -13,6 +13,12 @@
 - 业务上下文及结果摘要由插件显式定义，完整结果保留在 Host 侧；默认摘要为空。
 - 量化研究插件与离线工单分析插件共用同一 Runtime、存储和图。
 - H1 受管模式：持久化身份/租户、四类角色、版本和工具级授权、任务分配、独立审批、凭证过期/撤销、租户任务限额、身份审计。
+
+## H3b-1：SQLite / PostgreSQL 可替换持久化
+
+受管任务、身份、独立审批、模型预算、工具日志和任务队列共享同一关系型事务。保留原 SQLite 数据和默认启动方式；新部署可安装 `python -m pip install '.[postgres]'`，通过 `--postgres-dsn-file` 及 `--postgres-schema` 选择 PostgreSQL。DSN 不进入任务配置或日志；业务插件/Agent 适配器无需修改。
+
+详见 [PostgreSQL 持久化部署及安全边界](docs/postgres-storage.md)。当前 PostgreSQL 使用专用 schema 上的事务级锁保证行为一致，仍需完善分布式 fencing、连接池与跨主机图 checkpoint。
 
 ## 快速开始：H3a 通用 Harness 服务
 
@@ -118,7 +124,8 @@ harness_core/
   contracts.py       # Tool / Skill / Subagent / Plugin / Task
   registry.py        # Host-controlled version selection
   runtime.py         # Domain-neutral orchestration and enforcement
-  store.py           # Repository protocol + SQLite implementation
+  store.py           # Shared relational task journal / SQLite H0 API
+  storage.py         # SQLite / PostgreSQL transaction backends
   adapters/          # Optional Deep Agents graph adapter
 harness_service/
   queue.py           # Durable queue, claims and recovery
@@ -189,4 +196,4 @@ python -m examples.m4_paper demo
 
 ## 边界及未完成项
 
-H3a 的独立 Worker 与 HTTP 是单机参考实现，尚无 TLS/OIDC 或分布式故障接管，必须限制在可信环境。当前仅支持可信 Host 注册的只读、确定性、有限执行插件，不加载不可信代码。H1 提供单机应用层身份、授权、租户与审批隔离；尚无 OIDC/SSO、独立租户数据库、进程隔离、凭证服务、外部副作用工具、分布式执行或高可用，不是生产安全边界。插件 Manifest 哈希固定声明，不代替代码签名。H2 已验证真实 Deep Agents 图及独立 Structured Agent；LangChain JSON 模型桥接使用脚本化模型验证，未验证任何真实模型供应商的可靠性、延迟与实际 token/费用。当前记忆只在任务内持久化，未实现跨任务语义检索。量化案例无真实资金和券商能力，30 天连续纸面运行尚未完成，不作为通用框架交付门槛。详见新版路线图。
+H3b-1 的 PostgreSQL 后端支持独立 API/Worker 连接同一关系型数据库；HTTP 仍是可信环境参考入口，尚无 TLS/OIDC 或分布式故障接管，必须限制在可信环境。当前仅支持可信 Host 注册的只读、确定性、有限执行插件，不加载不可信代码。H1 提供单机应用层身份、授权、租户与审批隔离；尚无 OIDC/SSO、独立租户数据库、进程隔离、凭证服务、外部副作用工具、自动分布式故障接管或高可用，不是生产安全边界。插件 Manifest 哈希固定声明，不代替代码签名。H2 已验证真实 Deep Agents 图及独立 Structured Agent；LangChain JSON 模型桥接使用脚本化模型验证，未验证任何真实模型供应商的可靠性、延迟与实际 token/费用。当前记忆只在任务内持久化，未实现跨任务语义检索。量化案例无真实资金和券商能力，30 天连续纸面运行尚未完成，不作为通用框架交付门槛。详见新版路线图。

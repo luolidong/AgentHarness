@@ -6,6 +6,8 @@ __pycache__/
 !.env.example
 *.sqlite*
 *.db
+*.dsn
+*.token
 *.parquet
 .pytest_cache/
 .ruff_cache/

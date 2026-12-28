@@ -23,10 +23,14 @@ assert not any(m=='quant_harness' or m.startswith('quant_harness.') or m=='harne
 """
         subprocess.run([sys.executable,"-c",script],check=True,timeout=15,capture_output=True)
 
+    def storage_flags(self, directory, home):
+        return [], ["--db",str(home/"db"/"harness.sqlite")]
+
     def test_bootstrap_http_and_worker_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             home=Path(directory)/"service"
-            boot=subprocess.run([sys.executable,"-m","harness_service","bootstrap","--data-dir",str(home)],
+            boot_flags,storage_flags=self.storage_flags(Path(directory),home)
+            boot=subprocess.run([sys.executable,"-m","harness_service","bootstrap","--data-dir",str(home),*boot_flags],
                                 check=True,capture_output=True,text=True,timeout=15)
             requester=(home/"credentials"/"requester.token").read_text().strip()
             reviewer=(home/"credentials"/"reviewer.token").read_text().strip()
@@ -35,11 +39,10 @@ assert not any(m=='quant_harness' or m.startswith('quant_harness.') or m=='harne
             self.assertNotIn(reviewer,boot.stdout)
             if os.name!="nt":
                 self.assertEqual(worker.stat().st_mode&0o777,0o600)
-            db=home/"db"/"harness.sqlite"
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1",0))
                 port=sock.getsockname()[1]
-            api=subprocess.Popen([sys.executable,"-m","harness_service","serve","--db",str(db),"--port",str(port)],
+            api=subprocess.Popen([sys.executable,"-m","harness_service","serve",*storage_flags,"--port",str(port)],
                                  stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             try:
                 def req(method,path,token=None,body=None,key=None):
@@ -69,7 +72,7 @@ assert not any(m=='quant_harness' or m.startswith('quant_harness.') or m=='harne
                 status,task=req("POST","/v1/tasks",requester,spec,"process-1")
                 self.assertEqual(status,202)
                 path="/v1/tasks/"+task["id"]
-                cmd=[sys.executable,"-m","harness_service","worker","--db",str(db),"--token-file",str(worker),"--once"]
+                cmd=[sys.executable,"-m","harness_service","worker",*storage_flags,"--token-file",str(worker),"--once"]
                 workers=[subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) for _ in range(2)]
                 try:
                     results=[]
@@ -99,3 +102,24 @@ assert not any(m=='quant_harness' or m.startswith('quant_harness.') or m=='harne
                     out,err=api.communicate()
                 self.assertNotIn(requester,out+err)
                 self.assertNotIn(reviewer,out+err)
+
+
+@unittest.skipUnless(os.environ.get("HARNESS_TEST_POSTGRES_DSN"),"requires explicit test PostgreSQL DSN")
+class PostgresServiceProcessTest(unittest.TestCase):
+    test_bootstrap_http_and_worker_restart=ServiceProcessTest.test_bootstrap_http_and_worker_restart
+
+    def storage_flags(self,directory,home):
+        from uuid import uuid4
+        import psycopg
+        from psycopg import sql
+        dsn=os.environ["HARNESS_TEST_POSTGRES_DSN"]
+        schema="qh_process_"+uuid4().hex
+        dsn_file=directory/"connection.txt"
+        dsn_file.write_text(dsn,encoding="utf-8")
+        dsn_file.chmod(0o600)
+        def cleanup():
+            with psycopg.connect(dsn,autocommit=True) as db:
+                db.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
+        self.addCleanup(cleanup)
+        flags=["--postgres-dsn-file",str(dsn_file),"--postgres-schema",schema]
+        return flags,flags

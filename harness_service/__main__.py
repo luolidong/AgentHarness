@@ -7,28 +7,32 @@ import signal
 import sys
 from threading import Event
 
+from harness_core.storage import PostgresBackend, StorageUnavailable
 from harness_service.http import make_server
 from harness_service.worker import Worker
 
 
-def bootstrap(home, deployment=None):
+def bootstrap(home, deployment=None, backend=None):
     # Refuse existing directory rather than overwriting secrets or identities.
     home.mkdir(parents=True,exist_ok=False,mode=0o700)
-    dbdir=home/"db"
     cred=home/"credentials"
-    dbdir.mkdir(mode=0o700)
     cred.mkdir(mode=0o700)
+    db=None
+    if backend is None:
+        dbdir=home/"db"
+        dbdir.mkdir(mode=0o700)
+        db=dbdir/"harness.sqlite"
     if deployment:
-        plane,_,_=deployment.open(dbdir/"harness.sqlite")
+        plane,_,_=deployment.open(db,backend=backend,initialize=True)
         tokens=deployment.provision(plane)
     else:
         from harness_service.demo import open_demo,issue_demo_identities
-        plane,_,_=open_demo(dbdir/"harness.sqlite")
+        plane,_,_=open_demo(db,backend=backend,initialize=True)
         tokens=issue_demo_identities(plane)
     for role,token in tokens.items():
         with os.fdopen(os.open(cred/(role+".token"),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w",encoding="utf-8") as f:
             f.write(token+"\n")
-    print(json.dumps({"status":"bootstrapped","db":str(dbdir/"harness.sqlite"),"credentials_directory":str(cred)}))
+    print(json.dumps({"status":"bootstrapped","db":plane.path,"credentials_directory":str(cred)}))
 
 
 def main(argv=None):
@@ -37,42 +41,52 @@ def main(argv=None):
     init=subs.add_parser("bootstrap",help="Initialize a new offline reference deployment")
     init.add_argument("--data-dir",type=Path,required=True)
     serve=subs.add_parser("serve",help="Start the authenticated local HTTP API")
-    serve.add_argument("--db",type=Path,required=True)
     serve.add_argument("--host",default="127.0.0.1")
     serve.add_argument("--port",type=int,default=8080)
     worker=subs.add_parser("worker",help="Poll jobs using the scoped worker credential")
-    worker.add_argument("--db",type=Path,required=True)
     worker.add_argument("--token-file",type=Path,required=True)
     worker.add_argument("--once",action="store_true")
     worker.add_argument("--poll",type=float,default=.5)
     recover=subs.add_parser("recover",help="Host: recover claim after confirming old worker stopped")
-    recover.add_argument("--db",type=Path,required=True)
     recover.add_argument("--tenant",required=True)
     recover.add_argument("--task-id",required=True)
     recover.add_argument("--confirmed-stopped",action="store_true",required=True)
     revoke=subs.add_parser("revoke",help="Host: revoke a principal")
-    revoke.add_argument("--db",type=Path,required=True)
     revoke.add_argument("--tenant",required=True)
     revoke.add_argument("--actor",required=True)
     for command in (init,serve,worker,recover,revoke):
+        storage=command.add_mutually_exclusive_group(required=command is not init)
+        if command is not init:
+            storage.add_argument("--db",type=Path,help="Existing local SQLite database")
+        storage.add_argument("--postgres-dsn-file",type=Path,help="Trusted file containing PostgreSQL connection settings")
+        command.add_argument("--postgres-schema",help="Dedicated managed schema (default: harness)")
         command.add_argument("--config",type=Path,help="Trusted local deployment manifest")
     args=parser.parse_args(argv)
     os.umask(0o077)
     try:
         deployment=None
+        backend=None
+        if args.postgres_dsn_file:
+            with args.postgres_dsn_file.open("rb") as f:
+                dsn=f.read(16385)
+            if len(dsn)>16384:
+                raise ValueError("PostgreSQL configuration too large")
+            backend=PostgresBackend(dsn.decode("utf-8").strip(),schema=args.postgres_schema or "harness")
+        elif args.postgres_schema:
+            raise ValueError("PostgreSQL schema requires connection file")
         if args.config:
             from harness_service.config import load_deployment
             deployment=load_deployment(args.config)
         if args.command=="bootstrap":
-            bootstrap(args.data_dir,deployment)
+            bootstrap(args.data_dir,deployment,backend)
             return 0
-        if not args.db.is_file():
+        if backend is None and not args.db.is_file():
             raise ValueError("bootstrap deployment first")
         if deployment:
-            plane,queue,catalog=deployment.open(args.db)
+            plane,queue,catalog=deployment.open(args.db,backend=backend,initialize=False)
         else:
             from harness_service.demo import open_demo
-            plane,queue,catalog=open_demo(args.db)
+            plane,queue,catalog=open_demo(args.db,backend=backend,initialize=False)
         if args.command=="serve":
             with make_server(queue,args.host,args.port) as server:
                 print(json.dumps({"status":"listening","port":server.server_port}),flush=True)
@@ -95,7 +109,7 @@ def main(argv=None):
             print(json.dumps({"status":"revoked"}))
     except KeyboardInterrupt:
         return 0
-    except (OSError,PermissionError,ValueError,RuntimeError,TypeError,ImportError,AttributeError):
+    except (OSError,PermissionError,ValueError,RuntimeError,TypeError,ImportError,AttributeError,StorageUnavailable):
         # No traceback with credentials, arguments, or provider exception text.
         print("Service command failed; verify deployment, credential and task state.",file=sys.stderr)
         return 1

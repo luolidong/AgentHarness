@@ -1,4 +1,4 @@
-"""Durable single-host queue, sharing the control-plane SQLite transaction.
+"""Durable relational queue, sharing the control-plane transaction.
 
 Claims are exclusive and persistent, not expiring leases. Recovery requires
 trusted host confirmation that the previous worker has stopped. Worker
@@ -48,7 +48,7 @@ class JobClaim:
 
 class QueueRepository(Protocol):
     """Worker-facing storage port. Other implementations must preserve atomic
-    task/queue transitions and H1/H2 checks; only SQLite is implemented today.
+    task/queue transitions and H1/H2 checks; SQLite and PostgreSQL are supported.
     """
     def session(self, token): ...
     def claim(self, token) -> JobClaim | None: ...
@@ -56,7 +56,7 @@ class QueueRepository(Protocol):
     def settle(self, token, claim: JobClaim, *, pending=None, error=False): ...
 
 
-class SQLiteTaskQueue:
+class RelationalTaskQueue:
     def __init__(self, plane, profiles):
         self.plane = plane
         self.profiles = {}
@@ -66,14 +66,14 @@ class SQLiteTaskQueue:
             self.profiles[profile.name] = profile
         with plane._store._tx() as db:
             _schema(db)
-            db.execute("""CREATE TABLE IF NOT EXISTS service_jobs(
+            db.execute(f"""CREATE TABLE IF NOT EXISTS service_jobs(
                 task_id TEXT PRIMARY KEY REFERENCES control_assignments(task_id),
                 tenant TEXT NOT NULL, requester TEXT NOT NULL, key_hash TEXT NOT NULL,
                 request_hash TEXT NOT NULL, profile TEXT NOT NULL,
                 state TEXT NOT NULL CHECK(state IN ('ready','claimed','parked','blocked','done')),
                 action TEXT NOT NULL CHECK(action IN ('start','retry','resume','inspect')),
                 claim_id TEXT, claimed_at TEXT, pending_call_id TEXT, reason TEXT,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                created_at TEXT NOT NULL DEFAULT (CAST(CURRENT_TIMESTAMP AS TEXT)){db.ordinal},
                 UNIQUE(tenant,requester,key_hash))""")
             db.execute("CREATE INDEX IF NOT EXISTS service_ready ON service_jobs(tenant,state)")
 
@@ -144,7 +144,7 @@ class SQLiteTaskQueue:
     def list(self, token, *, limit=50):
         _bounded_int(limit,1,100)
         def op(db,p):
-            rows=db.execute("SELECT task_id FROM service_jobs WHERE tenant=? ORDER BY rowid DESC",(p.tenant,))
+            rows=db.execute(f"SELECT task_id FROM service_jobs WHERE tenant=? ORDER BY {db.order_column} DESC",(p.tenant,))
             result=[]
             for row in rows:
                 try:
@@ -228,8 +228,8 @@ class SQLiteTaskQueue:
     def claim(self, token):
         def op(db,p):
             self.plane._role(p,"worker")
-            rows=db.execute("""SELECT j.* FROM service_jobs j JOIN control_assignments a ON j.task_id=a.task_id
-                WHERE j.state='ready' AND a.tenant=? AND a.worker=? ORDER BY j.rowid""",(p.tenant,p.actor)).fetchall()
+            rows=db.execute(f"""SELECT j.* FROM service_jobs j JOIN control_assignments a ON j.task_id=a.task_id
+                WHERE j.state='ready' AND a.tenant=? AND a.worker=? ORDER BY j.{db.order_column}""",(p.tenant,p.actor)).fetchall()
             for job in rows:
                 try:
                     task,a=self.plane._access(db,p,job["task_id"],"worker")
@@ -243,7 +243,7 @@ class SQLiteTaskQueue:
                     db.execute("UPDATE service_jobs SET state='blocked',reason='state_conflict' WHERE task_id=?",(task.id,))
                     continue
                 claim=JobClaim(task.id,str(uuid4()),job["action"],self._policy(db,task))
-                db.execute("""UPDATE service_jobs SET state='claimed',claim_id=?,claimed_at=CURRENT_TIMESTAMP,
+                db.execute("""UPDATE service_jobs SET state='claimed',claim_id=?,claimed_at=CAST(CURRENT_TIMESTAMP AS TEXT),
                     reason=NULL WHERE task_id=? AND state='ready'""",(claim.claim_id,task.id))
                 self.plane._event(db,p,"service_claimed","allowed",task.id)
                 return claim
@@ -323,3 +323,7 @@ class SQLiteTaskQueue:
                 pending_call_id=NULL WHERE task_id=?""",(state,action,reason,task.id))
             self.plane._event(db,self.plane._host(tenant),"service_recovered","allowed",task.id)
             return self._view(task,self._job(db,task.id))
+
+
+# Backward-compatible import for existing SQLite deployments.
+SQLiteTaskQueue = RelationalTaskQueue

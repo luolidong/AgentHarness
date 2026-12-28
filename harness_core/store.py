@@ -3,9 +3,10 @@ from collections.abc import Callable
 from contextlib import contextmanager
 import json
 from pathlib import Path
-import sqlite3
 from typing import Protocol
 from uuid import uuid4
+
+from harness_core.storage import SQLiteBackend
 
 from harness_core.contracts import (
     ApprovalRequest, TaskRecord, JsonObject, encode, fingerprint, MAX_RESULT_BYTES,
@@ -27,49 +28,25 @@ class TaskRepository(Protocol):
     def list_tasks(self, plugin_id: str | None, limit: int) -> list[TaskRecord]: ...
 
 
-class SQLiteTaskStore:
-    """Trusted local SQLite journal. Only pure bounded tools within a transaction."""
-
-    _managed_storage = False
-
-    def __init__(self, path: str | Path):
-        self.path = str(path)
-        if self.path == ":memory:":
-            raise ValueError("durable repository requires a file")
-        with self._tx() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS harness_tasks (
-                id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL, spec TEXT NOT NULL,
-                task_hash TEXT NOT NULL, status TEXT NOT NULL, calls_used INTEGER NOT NULL DEFAULT 0,
-                answer TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )""")
-            db.execute("""CREATE TABLE IF NOT EXISTS harness_calls (
-                task_id TEXT NOT NULL REFERENCES harness_tasks(id), call_id TEXT NOT NULL,
-                tool TEXT NOT NULL, binding TEXT NOT NULL, approved INTEGER NOT NULL,
-                outcome TEXT, result TEXT, PRIMARY KEY(task_id,call_id)
-            )""")
-            db.execute("""CREATE TABLE IF NOT EXISTS harness_audit (
-                sequence INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL REFERENCES harness_tasks(id),
-                event TEXT NOT NULL, call_id TEXT, reason TEXT, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )""")
-            db.execute("CREATE INDEX IF NOT EXISTS harness_task_plugin ON harness_tasks(plugin_id)")
-
-    @contextmanager
-    def _tx(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
-        try:
-            db.execute("BEGIN IMMEDIATE")
-            managed = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_mode'").fetchone()
-            if managed and not self._managed_storage:
-                raise PermissionError("managed database requires the ControlPlane")
-            yield db
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+class RelationalTaskStore:
+    """Shared journal operations; the backend owns transaction serialization."""
+    def _create_schema(self, db):
+        db.execute(f"""CREATE TABLE IF NOT EXISTS harness_tasks (
+            id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL, spec TEXT NOT NULL,
+            task_hash TEXT NOT NULL, status TEXT NOT NULL, calls_used INTEGER NOT NULL DEFAULT 0,
+            answer TEXT, created_at TEXT NOT NULL DEFAULT (CAST(CURRENT_TIMESTAMP AS TEXT)){db.ordinal}
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS harness_calls (
+            task_id TEXT NOT NULL REFERENCES harness_tasks(id), call_id TEXT NOT NULL,
+            tool TEXT NOT NULL, binding TEXT NOT NULL, approved INTEGER NOT NULL,
+            outcome TEXT, result TEXT, PRIMARY KEY(task_id,call_id)
+        )""")
+        db.execute(f"""CREATE TABLE IF NOT EXISTS harness_audit (
+            sequence {db.identity}, task_id TEXT NOT NULL REFERENCES harness_tasks(id),
+            event TEXT NOT NULL, call_id TEXT, reason TEXT,
+            at TEXT NOT NULL DEFAULT (CAST(CURRENT_TIMESTAMP AS TEXT))
+        )""")
+        db.execute("CREATE INDEX IF NOT EXISTS harness_task_plugin ON harness_tasks(plugin_id)")
 
     @staticmethod
     def _record(row):
@@ -213,6 +190,25 @@ class SQLiteTaskStore:
 
     def list_tasks(self, plugin_id, limit):
         with self._tx() as db:
-            rows = db.execute("SELECT * FROM harness_tasks WHERE (? IS NULL OR plugin_id=?) "
-                              "ORDER BY rowid DESC LIMIT ?", (plugin_id, plugin_id, limit))
+            if plugin_id is None:
+                rows = db.execute(f"SELECT * FROM harness_tasks ORDER BY {db.order_column} DESC LIMIT ?", (limit,))
+            else:
+                rows = db.execute(f"SELECT * FROM harness_tasks WHERE plugin_id=? ORDER BY {db.order_column} DESC LIMIT ?",
+                                  (plugin_id, limit))
             return [self._record(row) for row in rows]
+
+
+class SQLiteTaskStore(RelationalTaskStore):
+    """Trusted local journal. Managed databases cannot use the H0 API."""
+    def __init__(self, path: str | Path):
+        self._backend = SQLiteBackend(path)
+        self.path = self._backend.path
+        with self._tx() as db:
+            self._create_schema(db)
+
+    @contextmanager
+    def _tx(self):
+        with self._backend.transaction() as db:
+            if "control_mode" in db.tables():
+                raise PermissionError("managed database requires the ControlPlane")
+            yield db

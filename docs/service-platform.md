@@ -1,5 +1,7 @@
 # H3a 通用 Harness 服务平台（v0.9.0）
 
+本文描述默认 SQLite 参考部署；v0.10.0 新增 [PostgreSQL 可替换存储](postgres-storage.md)。
+
 H3a 将 H1 控制平面与 H2 执行层组合为独立 HTTP API、持久队列和 Worker。量化和工单只是可替换示例。核心、队列和 HTTP 不依赖行业插件或 LLM SDK；业务和模型由可信部署清单装载。
 
 ## 1. 本机部署
@@ -112,4 +114,4 @@ python -m harness_service revoke --db .qh/service/db/harness.sqlite --tenant dem
 
 ## 5. 安全边界及后续
 
-参考服务只支持可信 Host、单机本地 SQLite 和受控只读工具；本机用户、容器 Worker、SQLite 文件持有者是可信边界内，不是隔离不可信 Python 代码的沙箱。Docker 配置不是独立租户隔离。标准库 HTTP 无 TLS/OIDC、限流/WAF、生产时间预算、分页扩展、外部审计、密钥轮换、HA、PostgreSQL 实现或灾备自动化。跨任务语义记忆、真实模型运行成本和可靠性亦未验证。不能直接对公网或不可信租户开放。H3b 在独立安全和故障验收前不宣称生产级；H4 副作用工具另行设计。
+参考服务只支持可信 Host、单机本地 SQLite 和受控只读工具；本机用户、容器 Worker、SQLite 文件持有者是可信边界内，不是隔离不可信 Python 代码的沙箱。Docker 配置不是独立租户隔离。标准库 HTTP 无 TLS/OIDC、限流/WAF、生产时间预算、分页扩展、外部审计、密钥轮换、HA 或灾备自动化（PostgreSQL 实现参阅新版指南）。跨任务语义记忆、真实模型运行成本和可靠性亦未验证。不能直接对公网或不可信租户开放。H3b 在独立安全和故障验收前不宣称生产级；H4 副作用工具另行设计。

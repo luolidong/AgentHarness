@@ -1,0 +1,141 @@
+"""Relational transaction backends for trusted Host deployments.
+
+The managed business/control/queue operations use the same transaction on
+both engines. PostgreSQL serializes these transactions per dedicated schema
+with a transaction-scoped advisory lock; it is not an expiring worker lease.
+"""
+from contextlib import contextmanager
+from pathlib import Path
+import re
+import sqlite3
+from typing import ContextManager, Protocol
+
+
+class StorageUnavailable(Exception):
+    """Sanitized storage failure; never includes SQL, DSN or parameters."""
+
+
+class RelationalTransaction(Protocol):
+    """Static dialect metadata and parameterized operations for shared SQL."""
+    identity: str
+    ordinal: str
+    order_column: str
+    def execute(self, statement: str, parameters=()): ...
+    def tables(self) -> set[str]: ...
+
+
+class RelationalBackend(Protocol):
+    path: str
+    def transaction(self, *, initialize: bool = False) -> ContextManager[RelationalTransaction]: ...
+
+
+class _SQLiteTransaction:
+    identity = "INTEGER PRIMARY KEY AUTOINCREMENT"
+    ordinal = ""
+    order_column = "rowid"
+
+    def __init__(self, connection):
+        self._connection = connection
+
+    def execute(self, statement, parameters=()):
+        return self._connection.execute(statement, parameters)
+
+    def tables(self):
+        return {r["name"] for r in self.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+
+
+class SQLiteBackend:
+    """Default dependency-free local storage. Existing database files unchanged."""
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        if self.path == ":memory:":
+            raise ValueError("durable repository requires a file")
+
+    @contextmanager
+    def transaction(self, *, initialize=False):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE")
+            yield _SQLiteTransaction(db)
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+
+class _PostgresTransaction:
+    identity = "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
+    ordinal = ", insertion_order BIGINT GENERATED ALWAYS AS IDENTITY"
+    order_column = "insertion_order"
+
+    def __init__(self, connection, schema):
+        self._connection = connection
+        self._schema = schema
+
+    def execute(self, statement, parameters=()):
+        # All callers use internal static SQL and bind values separately.
+        # The common statements contain '?' only as parameter markers.
+        return self._connection.execute(statement.replace("?", "%s"), parameters)
+
+    def tables(self):
+        # Include all table-like objects: a dedicated schema must not already
+        # contain unrelated relations, views, sequences or foreign tables.
+        return {r["relname"] for r in self.execute(
+            """SELECT c.relname FROM pg_catalog.pg_class c
+               JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+               WHERE n.nspname=?""", (self._schema,))}
+
+
+class PostgresBackend:
+    """Optional PostgreSQL backend with a dedicated, Host-controlled schema.
+
+    The DSN is only held in memory and never used as the public repository path.
+    No application-level automatic transaction retry (commit may be uncertain).
+    """
+    def __init__(self, dsn, *, schema="harness"):
+        if not isinstance(dsn, str) or not 1 <= len(dsn) <= 16384 or "\x00" in dsn:
+            raise ValueError("database connection configuration required")
+        if not isinstance(schema, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", schema) or schema=="public" or schema.startswith("pg_") or schema=="information_schema":
+            raise ValueError("dedicated PostgreSQL schema required")
+        self._dsn = dsn
+        self.schema = schema
+        self.path = "postgresql:" + schema
+
+    @contextmanager
+    def transaction(self, *, initialize=False):
+        # Import only for explicitly selected PostgreSQL deployments.
+        try:
+            import psycopg
+            from psycopg import sql
+            from psycopg.rows import dict_row
+        except ImportError:
+            raise RuntimeError("install optional postgres dependencies") from None
+        try:
+            with psycopg.connect(self._dsn,connect_timeout=5,row_factory=dict_row) as db:
+                # READ COMMITTED is required: after waiting on the lock, the
+                # next statement must see the previous transaction's changes.
+                db.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                db.execute("SET LOCAL lock_timeout = '10s'")
+                db.execute("SET LOCAL statement_timeout = '30s'")
+                db.execute("SET LOCAL idle_in_transaction_session_timeout = '60s'")
+                db.execute("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(%s,0))",
+                           ("quant-harness:managed:v1:"+self.schema,))
+                present=db.execute("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=%s",
+                                   (self.schema,)).fetchone()
+                if not present:
+                    if not initialize:
+                        raise ValueError("bootstrap PostgreSQL schema first")
+                    db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(self.schema)))
+                # Never use the caller's default search_path or public schema.
+                db.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(self.schema)))
+                yield _PostgresTransaction(db,self.schema)
+                # Connection context commits on success and rolls back on error.
+        except psycopg.Error as exc:
+            # A SQLSTATE is safe and useful for debugging without SQL/DSN text.
+            state=exc.sqlstate
+            raise StorageUnavailable("database operation failed" + (f" ({state})" if state else "")) from None

@@ -1,9 +1,9 @@
-"""H1 single-host control plane.
+"""H1 managed control plane.
 
-The deployment host provisions identities and owns SQLite, registry and model.
+The deployment host provisions identities and owns the database, registry and model.
 Clients receive only opaque bearer credentials and the scoped session API.
 No business-specific policy; all authorization and durable tool execution share
-a SQLite transaction. This is not a process or hostile-code sandbox.
+a relational transaction. This is not a process or hostile-code sandbox.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -11,13 +11,13 @@ import hashlib
 import json
 import re
 import secrets
-import sqlite3
 from threading import local
 import time
 
 from harness_core.contracts import ApprovalRequest, encode
 from harness_core.runtime import HarnessRuntime
-from harness_core.store import SQLiteTaskStore
+from harness_core.store import RelationalTaskStore
+from harness_core.storage import SQLiteBackend
 
 ROLES = {"requester", "worker", "reviewer", "auditor"}
 
@@ -38,27 +38,26 @@ def _digest(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-class _ManagedStore(SQLiteTaskStore):
-    """Internal repository. Nested transactions reuse the outer authorization
-    transaction in the current thread, including tool outcome and audit.
-    """
-    _managed_storage = True
-
-    def __init__(self, path):
+class _ManagedStore(RelationalTaskStore):
+    """Nested operations reuse one transaction and authorization snapshot."""
+    def __init__(self, backend, *, initialize):
         self._local = local()
-        self.path = str(path)
-        if self.path == ":memory:":
-            raise ValueError("managed storage must be durable")
-        with super()._tx() as db:
-            mode = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_mode'").fetchone()
-            if not mode:
-                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchone():
-                    raise ValueError("use a new database; legacy storage cannot be silently converted")
+        self._backend = backend
+        self.path = backend.path
+        with backend.transaction(initialize=initialize) as db:
+            tables=db.tables()
+            if "control_mode" not in tables:
+                if not initialize:
+                    raise ValueError("bootstrap managed storage first")
+                if tables:
+                    raise ValueError("use a new database/schema; legacy storage cannot be silently converted")
                 db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=1))")
                 db.execute("INSERT INTO control_mode VALUES(1)")
-            elif db.execute("SELECT version FROM control_mode").fetchone()[0] != 1:
-                raise ValueError("unknown control database version")
-        super().__init__(path)
+            else:
+                version = db.execute("SELECT version FROM control_mode").fetchone()
+                if version is None or version["version"] != 1:
+                    raise ValueError("unknown control database version")
+            self._create_schema(db)
 
     @contextmanager
     def _tx(self):
@@ -66,7 +65,7 @@ class _ManagedStore(SQLiteTaskStore):
         if current is not None:
             yield current
             return
-        with super()._tx() as db:
+        with self._backend.transaction() as db:
             self._local.db = db
             try:
                 yield db
@@ -84,9 +83,17 @@ class _Principal:
 
 class ControlPlane:
     """Trusted-host provisioning and a factory for scoped authenticated sessions."""
-    def __init__(self, registry, path):
+    def __init__(self, registry, path=None, *, backend=None, initialize=None):
+        if (path is None) == (backend is None):
+            raise ValueError("select exactly one storage path or backend")
+        if backend is None:
+            backend=SQLiteBackend(path)
+        if initialize is None:
+            initialize=isinstance(backend,SQLiteBackend)  # compatibility with existing local API
+        if type(initialize) is not bool:
+            raise ValueError("initialize must be boolean")
         self._registry = registry
-        self._store = _ManagedStore(path)
+        self._store = _ManagedStore(backend,initialize=initialize)
         self._runtime = HarnessRuntime(registry, self._store)
         self.path = self._store.path
         with self._store._tx() as db:
@@ -94,7 +101,7 @@ class ControlPlane:
                 tenant TEXT PRIMARY KEY, max_calls INTEGER NOT NULL, max_active_tasks INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS control_principals(
                 tenant TEXT NOT NULL REFERENCES control_tenants(tenant), actor TEXT NOT NULL, role TEXT NOT NULL,
-                token_hash TEXT UNIQUE NOT NULL, grants TEXT NOT NULL, expires_at INTEGER NOT NULL,
+                token_hash TEXT UNIQUE NOT NULL, grants TEXT NOT NULL, expires_at BIGINT NOT NULL,
                 revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(tenant,actor))""")
             db.execute("""CREATE TABLE IF NOT EXISTS control_assignments(
                 task_id TEXT PRIMARY KEY REFERENCES harness_tasks(id), tenant TEXT NOT NULL,
@@ -108,10 +115,10 @@ class ControlPlane:
                 tool TEXT NOT NULL, arguments_json TEXT NOT NULL, binding TEXT NOT NULL,
                 reviewer TEXT, approved INTEGER,
                 PRIMARY KEY(task_id,call_id))""")
-            db.execute("""CREATE TABLE IF NOT EXISTS control_audit(
-                sequence INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT, actor TEXT, role TEXT,
+            db.execute(f"""CREATE TABLE IF NOT EXISTS control_audit(
+                sequence {db.identity}, tenant TEXT, actor TEXT, role TEXT,
                 action TEXT NOT NULL, outcome TEXT NOT NULL, task_id TEXT, subject TEXT, binding TEXT,
-                at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+                at TEXT NOT NULL DEFAULT (CAST(CURRENT_TIMESTAMP AS TEXT)))""")
 
     @staticmethod
     def _event(db, principal, action, outcome, task_id=None, *, subject=None, binding=None):
@@ -287,8 +294,8 @@ class ManagedRuntime:
                 plane._grant(participant, plugin_id, version, tools)
             cap = db.execute("SELECT * FROM control_tenants WHERE tenant=?", (p.tenant,)).fetchone()
             calls = _bounded_int(spec.get("max_calls", 1), 0, 100)
-            active = db.execute("""SELECT count(*) FROM control_assignments a JOIN harness_tasks t ON t.id=a.task_id
-                WHERE a.tenant=? AND t.status NOT IN ('succeeded','cancelled')""", (p.tenant,)).fetchone()[0]
+            active = db.execute("""SELECT count(*) AS active FROM control_assignments a JOIN harness_tasks t ON t.id=a.task_id
+                WHERE a.tenant=? AND t.status NOT IN ('succeeded','cancelled')""", (p.tenant,)).fetchone()["active"]
             if calls > cap["max_calls"] or active >= cap["max_active_tasks"]:
                 raise PermissionError("tenant resource limit")
             task = plane._runtime.create_task(**{**spec, "allowed_tools": tools})
@@ -303,9 +310,12 @@ class ManagedRuntime:
     def list_tasks(self, *, plugin_id=None, limit=20):
         _bounded_int(limit, 1, 100)
         def scoped(db, p):
-            rows = db.execute("""SELECT t.id FROM control_assignments a JOIN harness_tasks t ON t.id=a.task_id
-                WHERE a.tenant=? AND (? IS NULL OR t.plugin_id=?)
-                ORDER BY t.rowid DESC""", (p.tenant, plugin_id, plugin_id))
+            query = "SELECT t.id FROM control_assignments a JOIN harness_tasks t ON t.id=a.task_id WHERE a.tenant=?"
+            parameters=(p.tenant,)
+            if plugin_id is not None:
+                query+=" AND t.plugin_id=?"
+                parameters+=(plugin_id,)
+            rows=db.execute(query+f" ORDER BY t.{db.order_column} DESC",parameters)
             result = []
             for row in rows:
                 try:

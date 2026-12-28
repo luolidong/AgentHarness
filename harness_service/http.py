@@ -9,6 +9,8 @@ import re
 from threading import BoundedSemaphore
 from urllib.parse import urlsplit
 
+from harness_core.storage import StorageUnavailable
+
 MAX_BODY = 1024 * 1024
 TASK_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 CALL_ID = r"[A-Za-z0-9_.:-]{1,256}"
@@ -178,6 +180,8 @@ class _Handler(BaseHTTPRequestHandler):
             status,payload=400,{"error":"invalid_request"}
         except KeyError:
             status,payload=404,{"error":"not_found"}
+        except StorageUnavailable:
+            status,payload=503,{"error":"storage_unavailable"}
         except RuntimeError:
             status,payload=409,{"error":"state_conflict"}
         except TimeoutError:

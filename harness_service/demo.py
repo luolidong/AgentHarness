@@ -9,7 +9,7 @@ from harness_core.execution import RunPolicy
 from harness_service.offline import ROUTE, offline_adapter
 from harness_plugins.quant import quant_plugin
 from harness_plugins.support import support_plugin
-from harness_service.queue import ServiceProfile, SQLiteTaskQueue
+from harness_service.queue import ServiceProfile, RelationalTaskQueue
 from harness_service.worker import AdapterCatalog
 
 TENANT = "demo"
@@ -22,18 +22,19 @@ def registry():
     return result
 
 
-def open_demo(db):
-    plane=ControlPlane(registry(),db)
+def open_demo(db=None, *, backend=None, initialize=None):
+    plane=ControlPlane(registry(),db,backend=backend,initialize=initialize)
     profile=ServiceProfile("demo",RunPolicy(route=ROUTE,adapter="structured"),
                            "worker","reviewer",(TENANT,))
-    queue=SQLiteTaskQueue(plane,[profile])
+    queue=RelationalTaskQueue(plane,[profile])
     catalog=AdapterCatalog()
     catalog.register(ROUTE,"structured",offline_adapter)
     return plane,queue,catalog
 
 
 def issue_demo_identities(plane):
-    plane.provision_tenant(TENANT,max_calls=3,max_active_tasks=20)
     grants={("quant","1.0.0"):["quant_metrics"],("support","1.0.0"):["support_counts","support_lookup"]}
-    return {role:plane.issue_principal(TENANT,role,role,grants=grants,ttl_seconds=7*86400)
+    with plane._store._tx():
+        plane.provision_tenant(TENANT,max_calls=3,max_active_tasks=20)
+        return {role:plane.issue_principal(TENANT,role,role,grants=grants,ttl_seconds=7*86400)
             for role in ("requester","reviewer","worker","auditor")}

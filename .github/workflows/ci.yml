@@ -88,3 +88,36 @@ jobs:
       - name: Stop reference deployment
         if: always()
         run: docker compose down
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: harness_ci
+          POSTGRES_PASSWORD: ephemeral-test-only
+          POSTGRES_DB: harness_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U harness_ci -d harness_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install locked agent stack and optional PostgreSQL driver
+        run: |
+          python -m pip install -r requirements-agent.lock '.[postgres]'
+          python -m pip check
+      - name: PostgreSQL contract, concurrent claims, separate processes and regressions
+        env:
+          HARNESS_TEST_POSTGRES_DSN: postgresql://harness_ci:ephemeral-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/harness_ci
+        run: |
+          python -c "import psycopg,deepagents,os; assert os.environ['HARNESS_TEST_POSTGRES_DSN']"
+          python -m unittest discover -s tests -v
