@@ -26,6 +26,7 @@ jobs:
           python -m quant_harness
           python -m examples.m2_backtest
           python -m examples.m3_study
+          python -m examples.m4_paper demo
 
   agent-integration:
     runs-on: ubuntu-latest
