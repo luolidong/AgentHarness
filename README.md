@@ -2,7 +2,7 @@
 
 **以通用企业级 Agent Harness 为产品，以量化研究为参考业务插件。** 框架不依赖量化领域；业务、模型与持久化实现通过明确的边界组合，不在 Runtime 内编写业务分支。
 
-当前版本：`0.14.0`（H3b-5 跨租户并行、持久化调度配额、模型路由保护）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
+当前版本：`0.15.0`（H3b-6 隔离 HTTP 模型传输、取消、执行热路径优化及恢复演练）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
 
 ## 通用能力
 
@@ -13,6 +13,19 @@
 - 业务上下文及结果摘要由插件显式定义，完整结果保留在 Host 侧；默认摘要为空。
 - 量化研究插件与离线工单分析插件共用同一 Runtime、存储和图。
 - H1 受管模式：持久化身份/租户、四类角色、版本和工具级授权、任务分配、独立审批、凭证过期/撤销、租户任务限额、身份审计。
+
+## H3b-6：模型传输与恢复演练
+
+- 可选 `HTTPJsonProvider`：标准库、Host 固定模型路由、HTTPS 证书校验、连接/读取超时、可终止本地子进程的总截止、响应大小约束；不隐式重试或跟随重定向。
+- Structured Agent 的 leased Worker 在续租失败时取消支持取消的本地模型传输。远端已开始执行的请求可能仍计费；不保证远端取消，不把未知调用记成零成本。现有 Deep Agents adapter 继续使用其自身 SDK 网络语义。
+- 将一次模型上下文读取合为同租户 scoped 事务，避免在执行热路径扫描完整模型 trace；预留和结算仍分别校验权限及 fencing。
+- 在独立合成部署中使用 SQLite backup API 或 PostgreSQL `pg_dump` / `pg_restore` 恢复两个业务的审批、配额、执行账本。保持受管 schema v4；旧 v1/v2/v3 仍必须显式离线升级。
+
+```bash
+python -m examples.recovery_drill
+```
+
+[模型 Provider 配置、运行边界、压测和恢复演练指南](docs/model-transport-recovery.md)。默认仍为离线 Provider；只有 Host 显式配置可用的模型和受限密钥文件才会发送网络请求。
 
 ## H3b-5：跨租户并行与资源治理
 
@@ -41,7 +54,7 @@ python -m harness_service admission --db .qh/service/db/harness.sqlite --tenant 
 python -m examples.capacity_benchmark --tasks 64 --workers 4 --tenants 4
 ```
 
-历史 v0.13 基准参阅 [运行、可观测性与容量基准](docs/operations.md)；当前 v0.14 采用 v4 锁协议和资源治理，不能将合成性能数据当作生产 SLO。
+历史 v0.13 基准参阅 [运行、可观测性与容量基准](docs/operations.md)；v0.14 起采用 v4 锁协议和资源治理，不能将合成性能数据当作生产 SLO。
 
 ## H3b-3：跨节点 Graph checkpoint
 

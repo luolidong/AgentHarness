@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "plugins": [
+    "harness_plugins.support:support_plugin"
+  ],
+  "routes": [
+    {
+      "route": "http-model-v1",
+      "adapter": "structured",
+      "factory": "harness_service.http_model:http_structured_adapter"
+    }
+  ],
+  "profiles": [
+    {
+      "name": "tickets",
+      "policy": {
+        "route": "http-model-v1",
+        "adapter": "structured"
+      },
+      "worker": "executor",
+      "reviewer": "approver",
+      "tenants": [
+        "other-org"
+      ]
+    },
+    {
+      "name": "tickets-leased",
+      "policy": {
+        "route": "http-model-v1",
+        "adapter": "structured"
+      },
+      "worker": "executor",
+      "reviewer": "approver",
+      "tenants": [
+        "other-org"
+      ],
+      "lease": {
+        "seconds": 30,
+        "max_recoveries": 2
+      }
+    }
+  ],
+  "tenants": [
+    {
+      "tenant": "other-org",
+      "max_calls": 3,
+      "max_active_tasks": 20
+    }
+  ],
+  "principals": [
+    {
+      "tenant": "other-org",
+      "actor": "author",
+      "role": "requester",
+      "grants": [
+        {
+          "plugin_id": "support",
+          "version": "1.0.0",
+          "tools": [
+            "support_counts",
+            "support_lookup"
+          ]
+        }
+      ]
+    },
+    {
+      "tenant": "other-org",
+      "actor": "executor",
+      "role": "worker",
+      "grants": [
+        {
+          "plugin_id": "support",
+          "version": "1.0.0",
+          "tools": [
+            "support_counts",
+            "support_lookup"
+          ]
+        }
+      ]
+    },
+    {
+      "tenant": "other-org",
+      "actor": "approver",
+      "role": "reviewer",
+      "grants": [
+        {
+          "plugin_id": "support",
+          "version": "1.0.0",
+          "tools": [
+            "support_counts",
+            "support_lookup"
+          ]
+        }
+      ]
+    },
+    {
+      "tenant": "other-org",
+      "actor": "audits",
+      "role": "auditor",
+      "grants": [
+        {
+          "plugin_id": "support",
+          "version": "1.0.0",
+          "tools": [
+            "support_counts",
+            "support_lookup"
+          ]
+        }
+      ]
+    }
+  ]
+}

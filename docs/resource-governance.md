@@ -70,7 +70,7 @@ python -m harness_service route-guard --db .qh/service/db/harness.sqlite \
 
 双后端新增契约测试包括真实 PG 跨租户并行、同租户互斥及 Host 撤权锁，嵌套事务拒绝，跨独立 repository 的持久并发配额、降限 drain、租约到期名额恢复、v3 离线升级、route 速率隔离、滑动熔断、迟到记账与配置变更不重置预算。既有全量测试覆盖审批、fencing、图 checkpoint、两个独立业务、存储断连和旧版升级。
 
-本阶段不宣称已完成生产安全认证、真实模型端到端 SLA、数据库 HA/failover、跨区域、长时间压测或灾备演练。下一阶段优先实际 provider transport 超时/取消、长期故障压力验证和灾备；继续保持 core 与业务插件独立。
+v0.15 新增 [HTTP 传输、本地取消及隔离恢复演练](model-transport-recovery.md)。本阶段不宣称已完成生产安全认证、真实模型端到端 SLA、数据库 HA/failover、跨区域、长时间压测或灾备演练。下一阶段优先实际 provider transport 超时/取消、长期故障压力验证和灾备；继续保持 core 与业务插件独立。
 
 ### 本轮实测（2026-12-28）
 

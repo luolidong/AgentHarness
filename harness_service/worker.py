@@ -82,6 +82,13 @@ class Worker:
                     expected=StructuredAgent
                 if type(adapter) is not expected:
                     raise ValueError("leased execution requires the verified fenced adapter")
+            # The verified structured adapter can pass the job-local signal
+            # through to a cancellable provider. Existing SDK adapters keep
+            # their own transport semantics; normal shutdown still drains.
+            if job.policy.adapter=="structured":
+                from harness_core.adapters.structured import StructuredAgent
+                if type(adapter) is StructuredAgent:
+                    adapter.bind_cancellation(lost_lease)
             if job.action=="start":
                 task=adapter.start(job.task_id)
             elif job.action=="retry":

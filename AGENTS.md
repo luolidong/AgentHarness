@@ -8,6 +8,7 @@
 - H3b-3 仅 Structured Agent 与 deep-agents-relational 可选择租约（后者必须启用），所有 worker task 操作及模型尝试必须同事务校验 task ID、claim、generation 和 DB deadline；schema v1/v2->v3 需停旧进程并确认后显式升级；图 checkpoint/pending writes 必须同事务校验 fence、任务与固定 adapter；禁止对未 fencing 的 checkpoint 自动接管或自动重放不确定的审批/工具结果。
 - H3b-4 运行指标只允许 auditor 读取本租户聚合；Host 日志只允许固定字段/枚举与系统生成 ID，不含 payload/凭证/原始异常；Worker 并发仅为本进程上限，不替代持久租户配额或 fencing。存储结果不确定时不自动重放事务、模型或结算；使用有界退避后按正常 scheduler 获取任务。
 - H3b-5 schema v4 需停旧进程后显式升级；PG 先取共享 schema advisory lock，再按认证租户行锁，Host 只取独占 schema 锁；禁止 scoped 事务切换租户、嵌套 Host 写入、热路径 DDL。领取限额同事务持久检查，全局上限启用时再取 singleton 行锁；预约限流与熔断按租户/固定 route，不重放、不改写已 pin 任务策略；软截止不等于中断模型传输。
+- H3b-6 网络 Provider 只允许 Host 固定 endpoint/model/route；不把密钥、原始异常、提示或响应写入传输日志或 CLI argv；禁用重定向与隐式重试；进程级本地总截止/租约失效取消不保证上游已开始请求停止。恢复只在独立测试部署中验证，生产恢复前必须停止旧进程并隔离旧数据库和执行者。
 - 业务插件使用统一 Tool/Skill/Task、权限审批与审计；必须有契约和非量化案例测试。当前仅可信 Host 注册的有限只读工具，不支持外部副作用。
 - 量化案例继续遵守双平面边界：quant 不导入 harness 或 LLM；模型不能直接访问交易凭据、真实订单接口或修改硬风控。
 - 默认离线研究/模拟环境；不自动连接真实资金。

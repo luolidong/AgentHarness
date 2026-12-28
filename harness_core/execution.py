@@ -58,6 +58,23 @@ class ModelReply:
     output_tokens: int | None = None
 
 
+class ModelCallFailure(RuntimeError):
+    """Sanitized provider failure with optional verified reporting metadata."""
+    REASONS=frozenset({"cancelled","deadline","connect_timeout","read_timeout","connection_failed",
+                       "http_status","response_too_large","invalid_response","credential_unavailable"})
+
+    def __init__(self,reason,*,input_tokens=None,output_tokens=None,output_bytes=None):
+        if reason not in self.REASONS:
+            raise ValueError("unknown model failure category")
+        for value in (input_tokens,output_tokens,output_bytes):
+            if value is not None:
+                _integer(value,0,10**9)
+        super().__init__(reason)
+        self.input_tokens=input_tokens
+        self.output_tokens=output_tokens
+        self.output_bytes=output_bytes
+
+
 class ModelProvider(Protocol):
     route: str
     def generate(self, request: dict, *, max_output_tokens: int) -> ModelReply: ...
@@ -131,6 +148,7 @@ class ExecutionLedger:
                 encode({"plan": [], "memory": [], "pending": None})))
         elif row["policy"] != encoded:
             raise PermissionError("execution route or policy is pinned")
+        return row
 
     def configure(self, task_id, policy):
         if not isinstance(policy, RunPolicy):
@@ -151,12 +169,26 @@ class ExecutionLedger:
     def _state_change(self, task_id, policy, action, fn):
         """Atomically apply trusted adapter state and control-plane transitions."""
         def op(db, task):
-            self._pin(db, task, policy)
-            state = self._state(self._row(db, task.id))
+            state = self._state(self._pin(db, task, policy))
             result = fn(task, state)
             self._save(db, task.id, state)
             return result
         return self._task(action, task_id, "worker", op, participants=True)
+
+    def model_context(self,task_id,policy):
+        """One scoped read of the state and authorized model context.
+
+        Unlike an audit snapshot, this does not load all historical attempts.
+        Reservation and applying the reply still independently check the fence,
+        participants, and pinned policy in their respective transactions.
+        """
+        def op(db,task):
+            row=self._pin(db,task,policy)
+            if task.status!="running":
+                return task,None,None,None
+            runtime=self.runtime._plane._runtime
+            return task,self._state(row),runtime.plugin_for(task),runtime.context_summary(task)
+        return self._task("read_model_context",task_id,"worker",op,participants=True)
 
     def reserve(self, task_id, policy, request):
         encoded = encode(request, 1000000)
@@ -255,6 +287,15 @@ class ModelGateway:
                 if value is not None:
                     _integer(value, 0, 10**9)
             output_bytes = len(encode(output, 1000000).encode("utf-8"))
+        except ModelCallFailure as failure:
+            # A syntactically bad reply may still report bounded real usage.
+            # Transport failures without a reply keep unknown usage, not zero.
+            exceeded=((failure.output_bytes is not None and failure.output_bytes>self.policy.max_output_bytes)
+                or (failure.input_tokens is not None and failure.input_tokens>reserved_input)
+                or (failure.output_tokens is not None and failure.output_tokens>self.policy.max_output_tokens))
+            self.ledger.settle(task_id,self.policy,attempt,"overrun" if exceeded else "failed",elapsed(),
+                input_tokens=failure.input_tokens,output_tokens=failure.output_tokens,output_bytes=failure.output_bytes)
+            raise RuntimeError("model invocation failed") from None
         except Exception:
             self.ledger.settle(task_id, self.policy, attempt, "failed", elapsed())
             raise RuntimeError("model invocation failed") from None
