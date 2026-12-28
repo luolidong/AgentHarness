@@ -1,0 +1,65 @@
+# QuantHarness
+
+面向 AI + 量化金融的企业级 Agent Harness 研发项目。
+采用 **AI 智能控制平面 + 确定性量化执行平面**，以可靠、可扩展、可追溯的研究与模拟交易为优先目标。
+
+当前版本：`0.1.0`（M0 工程启动）。本项目尚未达到生产级或实盘可用标准。
+
+## 已实现
+
+- Python 模块化工程基础，量化领域逻辑不依赖 Agent 框架。
+- 受信任工具注册、会话级允许列表、默认拒绝、调用预算及内存审计。
+- 独立、确定性的价格序列收益和最大回撤计算。
+- 无网络、LLM API Key 或第三方运行时依赖的合成数据演示。
+- 单元测试和命令行集成测试。
+
+尚未实现：Deep Agents / LangGraph Runtime、真实行情、策略回测、持久化、子智能体、模拟撮合、独立交易风控、券商接入以及实盘交易。NautilusTrader 是待验证的执行引擎候选，不是当前依赖。
+
+## 快速开始
+
+Python 3.11 或更新版本；在已安装 Git 和 Python 的 macOS、Linux 或 Windows 上：
+
+```bash
+git clone https://github.com/luolidong/QuantHarness.git
+cd QuantHarness
+python -m quant_harness
+python -m unittest discover -s tests -v
+```
+
+如系统将 Python 3 命名为 `python3`，替换以上命令即可。无需安装第三方库。CLI 以合成收盘价 [100, 120, 90, 110] 演示，总收益为 10%、最大回撤为 25%，同时输出工具调用审计。这些数值**不是投资策略收益，也不代表真实市场表现**。
+
+## 架构
+
+```mermaid
+flowchart TD
+    U[研究目标] --> H[Harness 控制平面]
+    H --> P[工具策略 / 权限 / 预算]
+    P --> Q[确定性量化领域]
+    Q --> R[价格研究结果]
+    P --> L[调用审计]
+```
+
+未来将扩展为完整的 AI 研究与确定性交易双平面；真实交易必须经过独立硬风控、审批及审计，不由 LLM 直接执行。
+
+## 工程结构
+
+```text
+quant_harness/
+  harness/         # 工具注册、会话预算与审计
+  quant/           # 独立量化领域
+  __main__.py      # 离线研究演示
+tests/             # 单元及命令行集成测试
+docs/              # 项目设计和里程碑
+.github/workflows/ # CI
+```
+
+## 文档
+
+- [项目规格与架构设计](docs/superpowers/specs/2026-12-28-quantharness-design.md)
+- [开发路线及验收](docs/roadmap.md)
+- [M0 工程计划](docs/superpowers/plans/2026-12-28-bootstrap.md)
+- [协作与安全约束](AGENTS.md)
+
+## 重要边界
+
+当前工具会话是单进程同步技术验证，并不是安全沙箱；审计不持久化，不具备租户隔离，不承诺盈利，不支持真实资金交易。不要把未经审核的外部代码注册为工具。项目目前公开，严禁在代码、配置、日志或测试中提交任何账户信息或密钥。
