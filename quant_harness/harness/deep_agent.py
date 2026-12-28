@@ -6,7 +6,6 @@ The model sees a read-only research operation and virtual planning/files.
 
 from dataclasses import dataclass
 import json
-from pathlib import Path
 from typing import Any
 
 from deepagents import create_deep_agent
@@ -17,9 +16,9 @@ from langchain.agents.middleware import ModelCallLimitMiddleware
 from langchain.tools import ToolRuntime, tool
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.types import Command
 
-from quant_harness.harness.runtime import BACKTEST_TOOL, METRICS_TOOL, STUDY_TOOL, ResearchStore, ResearchTask
+from harness_core.adapters.graph_driver import GraphDriver
+from quant_harness.harness.runtime import BACKTEST_TOOL, METRICS_TOOL, STUDY_TOOL, ResearchTask
 from quant_harness.quant.study import study_summary
 
 
@@ -34,18 +33,7 @@ class ApprovalRequest:
     experiment_id: str | None = None
 
 
-class DeepResearchAgent:
-    def __init__(self, store: ResearchStore, checkpoint_path: str | Path, model: Any):
-        if Path(store.path).resolve() == Path(checkpoint_path).resolve():
-            raise ValueError("use separate task and graph checkpoint databases")
-        if str(checkpoint_path) == ":memory:":
-            raise ValueError("graph checkpoint requires a persistent file")
-        if model is None:
-            raise ValueError("the host must explicitly choose a model")
-        self.store = store
-        self.checkpoint_path = str(checkpoint_path)
-        self.model = model
-
+class DeepResearchAgent(GraphDriver):
     def _graph(self, task: ResearchTask, checkpointer: SqliteSaver):
         store = self.store
 
@@ -137,10 +125,6 @@ class DeepResearchAgent:
         )
 
     @staticmethod
-    def _config(task_id: str) -> dict[str, Any]:
-        return {"configurable": {"thread_id": task_id}, "recursion_limit": 48}
-
-    @staticmethod
     def _initial(task: ResearchTask) -> dict[str, Any]:
         # Fixed skill metadata; its trusted instructions are also in the
         # system prompt so virtual file content is never an authorization source.
@@ -175,74 +159,5 @@ class DeepResearchAgent:
                                (task.study_request.study_id if task.study_request else
                                 task.backtest_request.experiment_id if task.backtest_request else None))
 
-    def _settle(self, task: ResearchTask, graph: Any) -> ResearchTask:
-        state = graph.get_state(self._config(task.id))
-        if state.interrupts:
-            self._approval(self.store.get_task(task.id), state)
-            self.store.finish(task.id, "waiting_approval")
-        else:
-            messages = state.values.get("messages", [])
-            if state.next or not messages or not isinstance(messages[-1], AIMessage):
-                raise RuntimeError("graph has no completed answer")
-            answer = messages[-1].text
-            if messages[-1].tool_calls or not isinstance(answer, str) or not answer.strip():
-                raise RuntimeError("graph final response is not a text answer")
-            self.store.finish(task.id, "succeeded", answer)
-        return self.store.get_task(task.id)
-
-    def _run(self, task_id: str, expected: str) -> ResearchTask:
-        self.store.claim(task_id, expected)
-        try:
-            task = self.store.get_task(task_id)
-            with SqliteSaver.from_conn_string(self.checkpoint_path) as saver:
-                graph = self._graph(task, saver)
-                config = self._config(task_id)
-                state = graph.get_state(config)
-                if not state.values:
-                    graph.invoke(self._initial(task), config)
-                elif state.next and not state.interrupts:
-                    # Restart the failed node using the existing checkpoint.
-                    graph.invoke(None, config)
-                return self._settle(task, graph)
-        except BaseException:
-            self.store.finish(task_id, "failed")
-            raise
-
-    def start(self, task_id: str) -> ResearchTask:
-        return self._run(task_id, "created")
-
-    def retry(self, task_id: str) -> ResearchTask:
-        return self._run(task_id, "failed")
-
-    def pending(self, task_id: str) -> ApprovalRequest:
-        task = self.store.get_task(task_id)
-        if task.status != "waiting_approval":
-            raise RuntimeError("task is not awaiting approval")
-        with SqliteSaver.from_conn_string(self.checkpoint_path) as saver:
-            graph = self._graph(task, saver)
-            return self._approval(task, graph.get_state(self._config(task_id)))
-
-    def decide(self, task_id: str, call_id: str, *, approve: bool) -> ResearchTask:
-        if type(approve) is not bool:
-            raise ValueError("approval must be boolean")
-        pending = self.pending(task_id)
-        if pending.call_id != call_id:
-            raise ValueError("approval does not match the pending tool call")
-        if approve and pending.calls_remaining <= 0:
-            raise PermissionError("tool budget exhausted; reject the pending call")
-        self.store.claim(task_id, "waiting_approval")
-        try:
-            task = self.store.get_task(task_id)
-            with SqliteSaver.from_conn_string(self.checkpoint_path) as saver:
-                graph = self._graph(task, saver)
-                config = self._config(task_id)
-                current = self._approval(task, graph.get_state(config))
-                if current.call_id != call_id:
-                    raise ValueError("approval changed")
-                self.store.record_decision(task_id, call_id, approve)
-                kind = "approve" if approve else "reject"
-                graph.invoke(Command(resume={"decisions": [{"type": kind}]}), config)
-                return self._settle(task, graph)
-        except BaseException:
-            self.store.finish(task_id, "failed")
-            raise
+    def _record_decision(self, task_id, pending, approve):
+        self.store.record_decision(task_id, pending.call_id, approve)

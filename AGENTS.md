@@ -1,6 +1,8 @@
-# QuantHarness 工程协作约束
+# 通用 Harness 工程协作约束
 
-- 双平面边界：quant 不导入 harness 或 LLM；模型不能直接访问交易凭据、真实订单接口或修改硬风控。
+- 通用内核不导入业务或 LLM SDK；SDK 只在可选 adapter 内。业务通过显式版本化 PluginSpec 注册，禁止在 Runtime 内添加业务分支。
+- 业务插件使用统一 Tool/Skill/Task、权限审批与审计；必须有契约和非量化案例测试。当前仅可信 Host 注册的有限只读工具，不支持外部副作用。
+- 量化案例继续遵守双平面边界：quant 不导入 harness 或 LLM；模型不能直接访问交易凭据、真实订单接口或修改硬风控。
 - 默认离线研究/模拟环境；不自动连接真实资金。
 - 新行为先测试；执行 `python -m unittest discover -s tests -v` 和 `python -m quant_harness`。
 - 行情与实验必须可追溯；不得使用未来数据。真实数据和凭据不得提交到仓库。

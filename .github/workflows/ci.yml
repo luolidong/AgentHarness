@@ -23,6 +23,9 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Demo smoke test
         run: |
+          python -m examples.general_harness --plugin support --decision approve
+          python -m examples.general_harness --plugin quant --decision approve
+          python -m examples.general_harness --plugin support --decision reject
           python -m quant_harness
           python -m examples.m2_backtest
           python -m examples.m3_study
@@ -46,6 +49,9 @@ jobs:
           python -m unittest discover -s tests -v
       - name: Approval and rejection smoke tests
         run: |
+          python -m examples.general_harness --plugin support --decision approve --agent
+          python -m examples.general_harness --plugin quant --decision approve --agent
+          python -m examples.general_harness --plugin support --decision reject --agent
           python -m examples.m1_demo --decision approve
           python -m examples.m1_demo --decision reject
           python -m examples.m3_agent_demo --decision approve
