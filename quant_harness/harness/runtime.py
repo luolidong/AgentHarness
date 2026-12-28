@@ -4,7 +4,7 @@ Trusted host APIs, not a multi-tenant security boundary. SQLite transactions
 are suitable here because the only registered operation is bounded pure math.
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import hashlib
@@ -16,8 +16,10 @@ from uuid import uuid4
 
 from quant_harness.harness.skills import Skill, SkillRegistry, default_skills
 from quant_harness.quant.metrics import summarize_prices
+from quant_harness.quant.backtest import BacktestRequest, run_backtest as evaluate_backtest
 
 METRICS_TOOL = "research_price_metrics"
+BACKTEST_TOOL = "research_run_backtest"
 
 
 def _json(value: Any) -> str:
@@ -36,6 +38,11 @@ class ResearchTask:
     calls_used: int
     status: str
     answer: str | None
+    backtest_request: BacktestRequest | None = None
+
+    @property
+    def domain_tool(self) -> str:
+        return BACKTEST_TOOL if self.backtest_request is not None else METRICS_TOOL
 
 
 class ResearchStore:
@@ -52,6 +59,10 @@ class ResearchStore:
                     allowed_tools TEXT NOT NULL, max_calls INTEGER NOT NULL,
                     calls_used INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL,
                     answer TEXT
+                );
+                CREATE TABLE IF NOT EXISTS backtest_requests (
+                    task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+                    request TEXT NOT NULL, experiment_id TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS approvals (
                     task_id TEXT NOT NULL REFERENCES tasks(id), call_id TEXT NOT NULL,
@@ -123,6 +134,52 @@ class ResearchStore:
             self._event(db, task_id, "created")
         return self.get_task(task_id)
 
+    def create_backtest_task(self, goal: str, request: BacktestRequest, *,
+                             allowed_tools: Sequence[str] = (), max_calls: int = 1,
+                             skill_name: str = "backtest-study") -> ResearchTask:
+        if not isinstance(goal, str) or not goal.strip() or len(goal) > 8000:
+            raise ValueError("goal must be nonempty and at most 8000 characters")
+        if type(max_calls) is not int or not 0 <= max_calls <= 100:
+            raise ValueError("tool budget must be an integer from 0 to 100")
+        if isinstance(allowed_tools, str) or any(t != BACKTEST_TOOL for t in allowed_tools):
+            raise ValueError("unknown research tool")
+        if not isinstance(request, BacktestRequest):
+            raise ValueError("validated backtest request required")
+        skill = self._skills.get(skill_name)
+        task_id = str(uuid4())
+        with self._transaction() as db:
+            # The closes column is retained for M1 schema compatibility; the
+            # full validated request, not this projection, drives the backtest.
+            db.execute(
+                """INSERT INTO tasks(id,goal,prices,dataset_hash,skill,allowed_tools,
+                    max_calls,status) VALUES(?,?,?,?,?,?,?,?)""",
+                (task_id, goal.strip(), _json([float(b.close) for b in request.snapshot.bars]),
+                 request.snapshot.dataset_hash, _json(asdict(skill)),
+                 _json(sorted(set(allowed_tools))), max_calls, "created"),
+            )
+            db.execute("INSERT INTO backtest_requests VALUES(?,?,?)",
+                       (task_id, _json(request.payload()), request.experiment_id))
+            self._event(db, task_id, "created")
+        return self.get_task(task_id)
+
+    @staticmethod
+    def _backtest_request(db: sqlite3.Connection, row: sqlite3.Row) -> BacktestRequest | None:
+        record = db.execute("SELECT request,experiment_id FROM backtest_requests WHERE task_id=?",
+                            (row["id"],)).fetchone()
+        if record is None:
+            return None
+        request = BacktestRequest.from_payload(json.loads(record["request"]))
+        if (request.experiment_id != record["experiment_id"]
+                or request.snapshot.dataset_hash != row["dataset_hash"]):
+            raise ValueError("backtest request fingerprint mismatch")
+        return request
+
+    @staticmethod
+    def _domain_tool(db: sqlite3.Connection, task_id: str) -> str:
+        return (BACKTEST_TOOL if db.execute(
+            "SELECT 1 FROM backtest_requests WHERE task_id=?", (task_id,)).fetchone()
+                else METRICS_TOOL)
+
     def get_task(self, task_id: str) -> ResearchTask:
         with self._transaction() as db:
             row = self._row(db, task_id)
@@ -131,6 +188,7 @@ class ResearchStore:
                 row["dataset_hash"], Skill(**json.loads(row["skill"])),
                 tuple(json.loads(row["allowed_tools"])), row["max_calls"],
                 row["calls_used"], row["status"], row["answer"],
+                self._backtest_request(db, row),
             )
 
     def claim(self, task_id: str, expected: str) -> None:
@@ -178,7 +236,7 @@ class ResearchStore:
                 if bool(old["approved"]) != approved:
                     raise PermissionError("decision already recorded")
                 return
-            if approved and (METRICS_TOOL not in json.loads(row["allowed_tools"])
+            if approved and (self._domain_tool(db, task_id) not in json.loads(row["allowed_tools"])
                              or row["calls_used"] >= row["max_calls"]):
                 raise PermissionError("tool denied or budget exhausted")
             db.execute("INSERT INTO approvals VALUES(?,?,?)",
@@ -186,6 +244,24 @@ class ResearchStore:
             self._event(db, task_id, "approved" if approved else "rejected", call_id)
 
     def run_metrics(self, task_id: str, call_id: str) -> dict[str, Any]:
+        def compute(db: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+            if hashlib.sha256(row["prices"].encode()).hexdigest() != row["dataset_hash"]:
+                raise ValueError("price snapshot fingerprint mismatch")
+            return {**asdict(summarize_prices(json.loads(row["prices"]))),
+                    "dataset_hash": row["dataset_hash"]}
+        return self._execute_tool(task_id, call_id, METRICS_TOOL, compute)
+
+    def run_backtest(self, task_id: str, call_id: str) -> dict[str, Any]:
+        def compute(db: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+            request = self._backtest_request(db, row)
+            if request is None:
+                raise ValueError("missing backtest request")
+            return evaluate_backtest(request).payload()
+        return self._execute_tool(task_id, call_id, BACKTEST_TOOL, compute)
+
+    def _execute_tool(self, task_id: str, call_id: str, name: str,
+                      compute: Callable[[sqlite3.Connection, sqlite3.Row], dict[str, Any]]
+                      ) -> dict[str, Any]:
         self._check_call_id(call_id)
         reason = None
         result = None
@@ -199,7 +275,8 @@ class ResearchStore:
                 "SELECT result,outcome FROM results WHERE task_id=? AND call_id=?",
                 (task_id, call_id),
             ).fetchone()
-            if row["status"] != "running" or METRICS_TOOL not in json.loads(row["allowed_tools"]):
+            if (row["status"] != "running" or name != self._domain_tool(db, task_id)
+                    or name not in json.loads(row["allowed_tools"])):
                 reason = "not_authorized"
             elif decision is None or not decision["approved"]:
                 reason = "approval_required"
@@ -214,8 +291,7 @@ class ResearchStore:
             else:
                 db.execute("UPDATE tasks SET calls_used=calls_used+1 WHERE id=?", (task_id,))
                 try:
-                    result = asdict(summarize_prices(json.loads(row["prices"])))
-                    result["dataset_hash"] = row["dataset_hash"]
+                    result = compute(db, row)
                     encoded = _json(result)
                 except (ValueError, TypeError, ArithmeticError):
                     result = None

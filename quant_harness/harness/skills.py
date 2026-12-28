@@ -39,4 +39,10 @@ def default_skills() -> SkillRegistry:
         "research tool when necessary. Explain sample limitations. "
         "Do not infer a profitable trading strategy or place orders.",
     ))
+    registry.register(Skill(
+        "backtest-study", "1.0.0",
+        "Evaluate only the host-authorized historical snapshot and fixed strategy. "
+        "Report realized historical simulation metrics with costs, sizing and open-position "
+        "limitations; do not treat them as forecasts, recommend real trades or invent results.",
+    ))
     return registry

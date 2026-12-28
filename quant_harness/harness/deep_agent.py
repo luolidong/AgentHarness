@@ -19,7 +19,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from quant_harness.harness.runtime import METRICS_TOOL, ResearchStore, ResearchTask
+from quant_harness.harness.runtime import BACKTEST_TOOL, METRICS_TOOL, ResearchStore, ResearchTask
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,7 @@ class ApprovalRequest:
     dataset_hash: str
     observations: int
     calls_remaining: int
+    experiment_id: str | None = None
 
 
 class DeepResearchAgent:
@@ -54,7 +55,25 @@ class DeepResearchAgent:
                 raise PermissionError("missing tool call identity")
             return json.dumps(store.run_metrics(task.id, runtime.tool_call_id))
 
-        tools = [research_price_metrics] if METRICS_TOOL in task.allowed_tools else []
+        @tool(BACKTEST_TOOL)
+        def research_run_backtest(runtime: ToolRuntime) -> str:
+            """Evaluate the fixed historical backtest request; no user-defined arguments."""
+            if not runtime.tool_call_id:
+                raise PermissionError("missing tool call identity")
+            result = store.run_backtest(task.id, runtime.tool_call_id)
+            # Preserve the complete ledger in the business store, not model context.
+            return json.dumps({k: v for k, v in result.items()
+                               if k not in {"trades", "equity_curve"}})
+
+        domain = research_run_backtest if task.domain_tool == BACKTEST_TOOL else research_price_metrics
+        tools = [domain] if task.domain_tool in task.allowed_tools else []
+        request = task.backtest_request
+        context = (f"Task has {len(task.prices)} synthetic observations; " if request is None
+                   else f"Task has {len(request.snapshot.bars)} daily historical observations; "
+                        f"experiment SHA-256 {request.experiment_id}. "
+                        f"Strategy {json.dumps(request.strategy.payload())}. "
+                        f"Configuration {json.dumps(request.config.payload())}. ")
+
         return create_deep_agent(
             model=self.model,
             tools=tools,
@@ -65,7 +84,7 @@ class DeepResearchAgent:
                 "rejection honestly; do not invent metrics. "
                 f"Trusted skill ({task.skill.name} v{task.skill.version}): "
                 f"{task.skill.instructions}\n"
-                f"Task has {len(task.prices)} synthetic observations; "
+                f"{context}"
                 f"snapshot SHA-256 {task.dataset_hash}. "
                 "The data is fixed by the host, not by tool arguments."
             ),
@@ -84,7 +103,7 @@ class DeepResearchAgent:
             }],
             middleware=[ModelCallLimitMiddleware(thread_limit=12, run_limit=8,
                                                 exit_behavior="error")],
-            interrupt_on={METRICS_TOOL: {"allowed_decisions": ["approve", "reject"]}}
+            interrupt_on={task.domain_tool: {"allowed_decisions": ["approve", "reject"]}}
                          if tools else None,
             checkpointer=checkpointer,
         )
@@ -98,7 +117,7 @@ class DeepResearchAgent:
         # Fixed skill metadata; its trusted instructions are also in the
         # system prompt so virtual file content is never an authorization source.
         skill_file = (
-            f"---\nname: {task.skill.name}\ndescription: Analyze synthetic prices and limitations.\n"
+            f"---\nname: {task.skill.name}\ndescription: Analyze the authorized immutable research snapshot and limitations.\n"
             f"---\n{task.skill.instructions}\n"
         )
         return {
@@ -117,13 +136,15 @@ class DeepResearchAgent:
         last_ai = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
         calls = last_ai.tool_calls if last_ai is not None else []
         # Fail closed on parallel/edited/unrecognized actions or subagent interrupts.
-        if (len(requests) != 1 or requests[0].get("name") != METRICS_TOOL
+        if (task.domain_tool not in task.allowed_tools or len(requests) != 1
+                or requests[0].get("name") != task.domain_tool
                 or requests[0].get("args") != {} or len(calls) != 1
-                or calls[0]["name"] != METRICS_TOOL or calls[0]["args"] != {}
+                or calls[0]["name"] != task.domain_tool or calls[0]["args"] != {}
                 or not calls[0].get("id")):
             raise RuntimeError("unsupported approval request")
-        return ApprovalRequest(task.id, calls[0]["id"], METRICS_TOOL, task.dataset_hash,
-                               len(task.prices), task.max_calls - task.calls_used)
+        return ApprovalRequest(task.id, calls[0]["id"], task.domain_tool, task.dataset_hash,
+                               len(task.prices), task.max_calls - task.calls_used,
+                               task.backtest_request.experiment_id if task.backtest_request else None)
 
     def _settle(self, task: ResearchTask, graph: Any) -> ResearchTask:
         state = graph.get_state(self._config(task.id))
