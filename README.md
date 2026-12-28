@@ -2,7 +2,7 @@
 
 **以通用企业级 Agent Harness 为产品，以量化研究为参考业务插件。** 框架不依赖量化领域；业务、模型与持久化实现通过明确的边界组合，不在 Runtime 内编写业务分支。
 
-当前版本：`0.13.0`（H3b-4 运行可观测性、有界并发、安全退避与容量基准）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
+当前版本：`0.14.0`（H3b-5 跨租户并行、持久化调度配额、模型路由保护）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
 
 ## 通用能力
 
@@ -13,6 +13,21 @@
 - 业务上下文及结果摘要由插件显式定义，完整结果保留在 Host 侧；默认摘要为空。
 - 量化研究插件与离线工单分析插件共用同一 Runtime、存储和图。
 - H1 受管模式：持久化身份/租户、四类角色、版本和工具级授权、任务分配、独立审批、凭证过期/撤销、租户任务限额、身份审计。
+
+## H3b-5：跨租户并行与资源治理
+
+- PostgreSQL 受管操作共享 schema advisory lock，并对认证身份所属租户取得独占行锁；Host 管理与迁移保留 schema 独占锁。同租户权限、审批、预算、租约、图状态仍原子。
+- Host 持久化配置全局及单租户 active-claim 配额，跨 API/Worker 进程生效；降低限额只停止新领取，不撤销已领取任务。
+- 按租户/模型路由持久化 60 秒模型预约限流、滑动失败窗口熔断及软完成截止时间；迟到响应不进入 Agent 状态，实际报告 token 仍记账。默认均关闭；不自动重放或切换路由。
+- **受管 schema v4**：既有 v1/v2/v3 部署必须停止全部旧 API/Worker/Host、备份并使用 `upgrade --confirmed-stopped`，不允许滚动混跑版本。
+
+```bash
+python -m harness_service upgrade --db .qh/service/db/harness.sqlite --confirmed-stopped
+python -m harness_service admission --db .qh/service/db/harness.sqlite --max-claimed 8
+python -m harness_service admission --db .qh/service/db/harness.sqlite --tenant demo --max-claimed 4
+```
+
+详见 [资源治理、路由保护与 v4 升级](docs/resource-governance.md)。限流、熔断与软截止不替代真实模型 transport 超时、进程隔离或生产 SLA。
 
 ## H3b-4：生产运行基础与容量测试
 
@@ -26,7 +41,7 @@
 python -m examples.capacity_benchmark --tasks 64 --workers 4 --tenants 4
 ```
 
-本阶段保持 schema v3（已有 v3 不需 upgrade）。参阅 [运行、可观测性与容量基准](docs/operations.md)；PostgreSQL 仍采用保守 schema 事务锁，不能将合成性能数据当作生产 SLO。
+历史 v0.13 基准参阅 [运行、可观测性与容量基准](docs/operations.md)；当前 v0.14 采用 v4 锁协议和资源治理，不能将合成性能数据当作生产 SLO。
 
 ## H3b-3：跨节点 Graph checkpoint
 
@@ -38,7 +53,7 @@ python -m examples.relational_graph_demo --plugin support --decision approve
 python -m examples.relational_graph_demo --plugin quant --decision approve
 ```
 
-PostgreSQL 可选 `--postgres-pool-size 4`（默认 0），旧 v1/v2 受管库须离线升级至 schema v3。详见 [跨节点 graph checkpoint、连接池与升级指南](docs/distributed-checkpoints.md)。
+PostgreSQL 可选 `--postgres-pool-size 4`（默认 0），旧 v1/v2/v3 受管库须离线升级至 schema v4。详见 [跨节点 graph checkpoint、连接池与升级指南](docs/distributed-checkpoints.md)。
 
 ## H3b-2：Worker 租约与自动恢复
 
@@ -57,7 +72,7 @@ python -m examples.service_client --profile leased --plugin quant --decision rej
 
 受管任务、身份、独立审批、模型预算、工具日志和任务队列共享同一关系型事务。保留原 SQLite 数据和默认启动方式；新部署可安装 `python -m pip install '.[postgres]'`，通过 `--postgres-dsn-file` 及 `--postgres-schema` 选择 PostgreSQL。DSN 不进入任务配置或日志；业务插件/Agent 适配器无需修改。
 
-详见 [PostgreSQL 持久化部署及安全边界](docs/postgres-storage.md)。当前 PostgreSQL 使用专用 schema 上的事务级锁保证行为一致，已实现可选 fenced 图 checkpoint 与有界连接池，仍需细粒度并发与容量验收。
+详见 [PostgreSQL 持久化部署及安全边界](docs/postgres-storage.md)。当前 PostgreSQL 使用共享 schema 锁与租户行锁，已实现可选 fenced 图 checkpoint 与有界连接池，仍需长期负载、HA 与灾备验收。
 
 ## 快速开始：H3a 通用 Harness 服务
 

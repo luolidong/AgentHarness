@@ -12,6 +12,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from harness_core.contracts import encode, fingerprint
+from harness_core import route_guard
 
 
 def _integer(value, low, high):
@@ -84,6 +85,7 @@ def _schema(db):
     db.execute("CREATE INDEX IF NOT EXISTS execution_attempt_task ON execution_attempts(task_id)")
     db.execute("""CREATE TABLE IF NOT EXISTS execution_attempt_fences(
         attempt_id TEXT PRIMARY KEY REFERENCES execution_attempts(id), generation BIGINT NOT NULL)""")
+    route_guard.schema(db)
 
 
 class ExecutionLedger:
@@ -98,7 +100,6 @@ class ExecutionLedger:
 
     def _task(self, action, task_id, role, fn, *, participants=False):
         def op(db, p, task, assignment):
-            _schema(db)
             if participants:
                 self.runtime._plane._participants(db, assignment, task)
             return fn(db, task)
@@ -178,6 +179,7 @@ class ExecutionLedger:
                 or totals["tokens"] + estimated + policy.max_output_tokens > policy.max_total_tokens
                 or totals["cost"] + charge > policy.max_cost_micros):
                 raise PermissionError("model call, token estimate or cost budget exhausted")
+            admission=route_guard.before_reserve(db,task.id,policy.route)
             attempt = str(uuid4())
             db.execute("""INSERT INTO execution_attempts(id,task_id,request_hash,input_bytes,
                 reserved_input,reserved_output,reserved_cost,status) VALUES(?,?,?,?,?,?,?,'reserved')""",
@@ -185,6 +187,7 @@ class ExecutionLedger:
             if self.runtime._fence is not None:
                 db.execute("INSERT INTO execution_attempt_fences VALUES(?,?)",
                            (attempt,self.runtime._fence.generation))
+            route_guard.record(db,attempt,admission)
             return attempt, estimated
         return self._task("reserve_model_call", task_id, "worker", op, participants=True)
 
@@ -199,13 +202,16 @@ class ExecutionLedger:
                                  (attempt,)).fetchone()
                 if epoch is None or epoch["generation"]!=self.runtime._fence.generation:
                     raise PermissionError("model attempt belongs to a different execution epoch")
+            outcome=route_guard.outcome(db,task.id,attempt,status,latency_ms)
             cost = policy.cost(input_tokens, output_tokens) if input_tokens is not None and output_tokens is not None else None
             changed = db.execute("""UPDATE execution_attempts SET status=?,latency_ms=?,
                 reported_input=?,reported_output=?,output_bytes=?,reported_cost=?
                 WHERE id=? AND task_id=? AND status='reserved'""",
-                (status, latency_ms, input_tokens, output_tokens, output_bytes, cost, attempt, task.id)).rowcount
+                (outcome, latency_ms, input_tokens, output_tokens, output_bytes, cost, attempt, task.id)).rowcount
             if changed != 1:
                 raise PermissionError("model attempt unavailable or already settled")
+            route_guard.settled(db,attempt)
+            return outcome
         # Even when reviewer is revoked mid-call, account for an already started invocation.
         return self._task("settle_model_call", task_id, "worker", op)
 
@@ -255,8 +261,10 @@ class ModelGateway:
         exceeded = (output_bytes > self.policy.max_output_bytes
                     or (input_tokens is not None and input_tokens > reserved_input)
                     or (output_tokens is not None and output_tokens > self.policy.max_output_tokens))
-        self.ledger.settle(task_id, self.policy, attempt, "overrun" if exceeded else "succeeded", elapsed(),
+        outcome=self.ledger.settle(task_id, self.policy, attempt, "overrun" if exceeded else "succeeded", elapsed(),
                            input_tokens=input_tokens, output_tokens=output_tokens, output_bytes=output_bytes)
         if exceeded:
             raise PermissionError("model response exceeded reserved budget")
+        if outcome!="succeeded":
+            raise RuntimeError("model route completion deadline exceeded")
         return response

@@ -11,6 +11,7 @@ from uuid import uuid4
 from threading import BoundedSemaphore
 from urllib.parse import urlsplit
 
+from harness_core.control import CONTROL_STORAGE_VERSION
 from harness_core.storage import StorageUnavailable
 
 MAX_BODY = 1024 * 1024
@@ -151,7 +152,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._route_name=path[1:]
                 with queue.plane._store._tx() as db:
                     version=db.execute("SELECT version FROM control_mode").fetchone()
-                    if version is None or version["version"]!=3:
+                    if version is None or version["version"]!=CONTROL_STORAGE_VERSION:
                         raise _HttpError(503,"storage_unavailable")
                     db.execute("SELECT 1 FROM service_jobs LIMIT 1").fetchone()
                 return 200,{"status":"ok"}

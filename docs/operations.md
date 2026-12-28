@@ -4,7 +4,7 @@
 
 ## 1. 部署与兼容性
 
-受管数据库保持 schema v3。已有 v3 部署停止旧 API/Worker、备份、升级代码后正常启动即可；队列构造时添加非破坏性索引，不需要 schema upgrade。旧 v1/v2 仍须依照 [此前离线升级文档](distributed-checkpoints.md) 升至 v3，禁止混跑旧 schema 二进制。
+本页为 v0.13 历史设计及基准。当前 v0.14 已升级到 schema v4，务必按 [最新资源治理与离线升级指南](resource-governance.md) 操作。下文 schema v3、单写锁与无集群配额描述仅适用于历史版本。
 
 本地参考启动（已有 bootstrap，可以直接使用原数据路径）：
 

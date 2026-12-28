@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from harness_core.contracts import ApprovalRequest, encode, fingerprint
 from harness_core.control import _id, _bounded_int
-from harness_core.execution import ExecutionLedger, RunPolicy, _schema
+from harness_core.execution import ExecutionLedger, RunPolicy
 from harness_core import fencing
 
 STATES = ("ready", "claimed", "parked", "blocked", "done")
@@ -78,8 +78,7 @@ class RelationalTaskQueue:
             if not isinstance(profile, ServiceProfile) or profile.name in self.profiles:
                 raise ValueError("invalid/duplicate service profile")
             self.profiles[profile.name] = profile
-        with plane._store._tx() as db:
-            _schema(db)
+        with plane._store._tx(require_exclusive=True) as db:
             db.execute(f"""CREATE TABLE IF NOT EXISTS service_jobs(
                 task_id TEXT PRIMARY KEY REFERENCES control_assignments(task_id),
                 tenant TEXT NOT NULL, requester TEXT NOT NULL, key_hash TEXT NOT NULL,
@@ -91,8 +90,48 @@ class RelationalTaskQueue:
                 UNIQUE(tenant,requester,key_hash))""")
             db.execute("CREATE INDEX IF NOT EXISTS service_ready ON service_jobs(tenant,state)")
             db.execute("CREATE INDEX IF NOT EXISTS control_assignment_worker ON control_assignments(tenant,worker,task_id)")
+            db.execute("CREATE INDEX IF NOT EXISTS service_state ON service_jobs(state)")
+            db.execute("""CREATE TABLE IF NOT EXISTS service_admission(
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                max_claimed INTEGER NOT NULL CHECK(max_claimed BETWEEN 0 AND 10000))""")
+            db.execute("INSERT INTO service_admission VALUES(1,0) ON CONFLICT(id) DO NOTHING")
+            db.execute("""CREATE TABLE IF NOT EXISTS service_tenant_admission(
+                tenant TEXT PRIMARY KEY REFERENCES control_tenants(tenant),
+                max_claimed INTEGER NOT NULL CHECK(max_claimed BETWEEN 0 AND 10000))""")
             if db.order_column!="rowid":
                 db.execute(f"CREATE INDEX IF NOT EXISTS service_ready_order ON service_jobs(tenant,state,{db.order_column})")
+
+    def configure_admission(self, max_claimed, *, tenant=None):
+        """Host-only durable claim limit; zero means unlimited, lowering drains."""
+        _bounded_int(max_claimed,0,10000)
+        with self.plane._store._tx(require_exclusive=True) as db:
+            if tenant is None:
+                db.execute("UPDATE service_admission SET max_claimed=? WHERE id=1",(max_claimed,))
+                self.plane._event(db,None,"service_global_admission_config","allowed")
+            else:
+                _id(tenant)
+                if not db.execute("SELECT 1 FROM control_tenants WHERE tenant=?",(tenant,)).fetchone():
+                    raise ValueError("unknown tenant")
+                db.execute("""INSERT INTO service_tenant_admission VALUES(?,?)
+                    ON CONFLICT(tenant) DO UPDATE SET max_claimed=excluded.max_claimed""",(tenant,max_claimed))
+                self.plane._event(db,self.plane._host(tenant),"service_tenant_admission_config","allowed")
+        return {"scope":"global" if tenant is None else "tenant","max_claimed":max_claimed}
+
+    @staticmethod
+    def _tenant_limit(db,tenant):
+        row=db.execute("SELECT max_claimed FROM service_tenant_admission WHERE tenant=?",(tenant,)).fetchone()
+        return row["max_claimed"] if row else 0
+
+    @staticmethod
+    def _global_capacity(db):
+        # Configuration is stable under the schema lock. Only increases need
+        # the singleton row lock; concurrent decreases can only overcount.
+        limit=db.execute("SELECT max_claimed FROM service_admission WHERE id=1").fetchone()["max_claimed"]
+        if not limit:
+            return True
+        db.execute("SELECT id FROM service_admission WHERE id=1"+db.for_update).fetchone()
+        count=db.execute("SELECT count(*) AS n FROM service_jobs WHERE state='claimed'").fetchone()["n"]
+        return count<limit
 
     def session(self, token, claim=None):
         if claim is not None and not isinstance(claim,JobClaim):
@@ -262,6 +301,7 @@ class RelationalTaskQueue:
             n=int(latency["n"])
             return {"observed_at_ms":now,"queue":queue,"tasks":tasks,"blocked_reasons":blocked,
                     "leases":{k:int(v) for k,v in dict(leases).items()},
+                    "admission":{"max_claimed":self._tenant_limit(db,p.tenant)},
                     "model_attempts":attempts,
                     "model_latency_ms":{"count":n,"sum":int(latency["total"] or 0),
                         "min":int(latency["low"]) if n else None,"max":int(latency["high"]) if n else None}}
@@ -292,7 +332,7 @@ class RelationalTaskQueue:
 
     def _recover_expired(self,db,p):
         # Bounded sweep, restricted to this authenticated worker's assignments.
-        # The shared write lock prevents concurrent state mutations and takeovers.
+        # The tenant transaction lock prevents concurrent state mutations and takeovers.
         rows=db.execute(f"""SELECT j.* FROM service_jobs j JOIN control_fences f ON j.task_id=f.task_id
             JOIN control_assignments a ON j.task_id=a.task_id
             WHERE j.state='claimed' AND a.tenant=? AND a.worker=? AND f.expires_ms<=?
@@ -335,6 +375,10 @@ class RelationalTaskQueue:
         def op(db,p):
             self.plane._role(p,"worker")
             self._recover_expired(db,p)
+            limit=self._tenant_limit(db,p.tenant)
+            if limit and db.execute("SELECT count(*) AS n FROM service_jobs WHERE tenant=? AND state='claimed'",
+                                    (p.tenant,)).fetchone()["n"]>=limit:
+                return None
             rows=db.execute(f"""SELECT j.* FROM service_jobs j JOIN control_assignments a ON j.task_id=a.task_id
                 WHERE j.state='ready' AND j.tenant=? AND a.tenant=? AND a.worker=?
                 ORDER BY j.{db.order_column} LIMIT ?""",(p.tenant,p.tenant,p.actor,CLAIM_SCAN_LIMIT)).fetchall()
@@ -350,6 +394,8 @@ class RelationalTaskQueue:
                 if task.status!=expected:
                     db.execute("UPDATE service_jobs SET state='blocked',reason='state_conflict' WHERE task_id=?",(task.id,))
                     continue
+                if not self._global_capacity(db):
+                    return None
                 claim_id=str(uuid4())
                 fence,seconds=fencing.acquire(db,task.id,claim_id)
                 claim=JobClaim(task.id,claim_id,job["action"],self._policy(db,task),fence,seconds)
@@ -423,7 +469,7 @@ class RelationalTaskQueue:
         if confirmed_stopped is not True:
             raise ValueError("confirm old worker process stopped")
         _id(tenant)
-        with self.plane._store._tx() as db:
+        with self.plane._store._tx(require_exclusive=True) as db:
             job=self._job(db,task_id)
             if job["tenant"]!=tenant or job["state"]!="claimed":
                 raise PermissionError("claim unavailable")

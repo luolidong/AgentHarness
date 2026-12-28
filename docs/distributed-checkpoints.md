@@ -2,6 +2,8 @@
 
 目标是通用 Agent Harness 的共享执行基础设施，不绑定任何业务。Structured Agent 延续 H3b-2；新增受管、可租约接管的真实 Deep Agents / LangGraph 适配器 `deep-agents-relational`。原 `deep-agents` 本地 SQLite checkpoint 路线不变，不能开启自动接管。已有任务及 checkpoint **不会迁移、转换或重新绑定执行策略**。
 
+**版本提示：** 下列 v3 升级流程仅供历史版本参考；当前部署请直接遵照 [v4 升级指南](resource-governance.md)。
+
 ## 1. 兼容性与升级
 
 已有 **control schema v1 或 v2** 的受管 SQLite / PostgreSQL 数据库，停掉所有旧 API、Worker 和其他 Host 进程并备份后，执行（自定义部署同时使用原 `--config`）：

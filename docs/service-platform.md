@@ -1,6 +1,6 @@
 # H3a 通用 Harness 服务平台（v0.9.0）
 
-v0.13.0 新增 [生产运行基础、并发控制和租户观测](operations.md)。本文描述默认 SQLite 非租约参考部署；v0.10.0 新增 [PostgreSQL 可替换存储](postgres-storage.md)，v0.11.0 新增 [可选 Worker 租约与显式升级](worker-leases.md)。
+v0.14.0 新增 [资源治理及 schema v4](resource-governance.md)。v0.13.0 新增 [生产运行基础、并发控制和租户观测](operations.md)。本文描述默认 SQLite 非租约参考部署；v0.10.0 新增 [PostgreSQL 可替换存储](postgres-storage.md)，v0.11.0 新增 [可选 Worker 租约与显式升级](worker-leases.md)。
 
 H3a 将 H1 控制平面与 H2 执行层组合为独立 HTTP API、持久队列和 Worker。量化和工单只是可替换示例。核心、队列和 HTTP 不依赖行业插件或 LLM SDK；业务和模型由可信部署清单装载。
 

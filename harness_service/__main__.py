@@ -7,6 +7,7 @@ import signal
 import sys
 from threading import Event
 
+from harness_core.control import CONTROL_STORAGE_VERSION
 from harness_core.storage import PostgresBackend, StorageUnavailable
 from harness_service.http import make_server
 from harness_service.worker import Worker
@@ -60,7 +61,17 @@ def main(argv=None):
     revoke=subs.add_parser("revoke",help="Host: revoke a principal")
     revoke.add_argument("--tenant",required=True)
     revoke.add_argument("--actor",required=True)
-    for command in (init,serve,worker,recover,revoke,upgrade):
+    admission=subs.add_parser("admission",help="Host: persist active claim limit (0 unlimited)")
+    admission.add_argument("--tenant",help="Omit for global limit")
+    admission.add_argument("--max-claimed",required=True,type=int)
+    guard=subs.add_parser("route-guard",help="Host: persist model route limits (0 disables a limit)")
+    guard.add_argument("--tenant",required=True)
+    guard.add_argument("--route",required=True)
+    guard.add_argument("--max-calls-per-minute",default=0,type=int)
+    guard.add_argument("--failure-threshold",default=0,type=int)
+    guard.add_argument("--cooldown-seconds",default=60,type=int)
+    guard.add_argument("--max-latency-ms",default=0,type=int)
+    for command in (init,serve,worker,recover,revoke,upgrade,admission,guard):
         storage=command.add_mutually_exclusive_group(required=command is not init)
         if command is not init:
             storage.add_argument("--db",type=Path,help="Existing local SQLite database")
@@ -99,7 +110,13 @@ def main(argv=None):
             from harness_service.observability import JsonEvents
             events=JsonEvents(sys.stderr)
         if args.command=="upgrade":
-            print(json.dumps({"status":"upgraded","storage_version":3}))
+            print(json.dumps({"status":"upgraded","storage_version":CONTROL_STORAGE_VERSION}))
+        elif args.command=="admission":
+            print(json.dumps(queue.configure_admission(args.max_claimed,tenant=args.tenant)))
+        elif args.command=="route-guard":
+            plane.configure_route_guard(args.tenant,args.route,max_calls_per_minute=args.max_calls_per_minute,
+                failure_threshold=args.failure_threshold,cooldown_seconds=args.cooldown_seconds,max_latency_ms=args.max_latency_ms)
+            print(json.dumps({"status":"configured"}))
         elif args.command=="serve":
             with make_server(queue,args.host,args.port,events=events,max_connections=args.http_concurrency) as server:
                 print(json.dumps({"status":"listening","port":server.server_port}),flush=True)

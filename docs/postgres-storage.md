@@ -1,6 +1,6 @@
 # H3b-1：可替换关系型持久化（v0.10.0）
 
-当前 v0.12.0 的受管 v1/v2 schema 须停旧 API/Worker、备份并 [显式 upgrade 至 v3](distributed-checkpoints.md)。
+当前 v0.14.0 的受管 v1/v2/v3 schema 须停旧 API/Worker/Host、备份并 [显式 upgrade 至 v4](resource-governance.md)。
 
 目的：让通用 Harness API、Worker、控制平面、模型预算、审计与任务队列可选择 SQLite 或 PostgreSQL，业务插件和 Agent adapter 使用原有契约。默认本地 SQLite 保留，无必装第三方依赖；PostgreSQL 是可选后端，而不是另一份 Harness 业务代码。
 
@@ -20,12 +20,12 @@ flowchart TD
 - `harness_core/storage.py`：事务端口及两种关系型实现。未选择 PostgreSQL 时不导入 psycopg。
 - `RelationalTaskStore`：同时服务两种后端；保留 H0 的 SQLiteTaskStore 向后兼容入口。PostgreSQL 仅通过受管 ControlPlane 使用，不暴露 H0 绕过方式。
 - `RelationalTaskQueue`：同一套提交、审批、领取、重试、恢复逻辑；保留 SQLiteTaskQueue 兼容别名。
-- SQLite 维持 BEGIN IMMEDIATE；PG 16 使用 READ COMMITTED + 每个专用 schema 一个事务级 advisory lock。它对所有遵守协议的 API/Worker 进程串行化数据库事务，确保配额检查+写入、授权+执行记账、审批+入队原子提交。模型调用仍在事务外。
+- SQLite 维持 BEGIN IMMEDIATE；PG 16 使用 READ COMMITTED + 共享 schema advisory lock + 认证租户独占行锁；Host 事务仍独占 schema，启用全局领取限额时额外锁单例行。确保同租户配额检查+写入、授权+执行记账、审批+入队原子提交。模型调用仍在事务外。
 - PostgreSQL 按专用 schema 使用顺序列，预算和费用支持 BIGINT；查询绑定值，不拼接用户字符串。数据库错误返回脱敏失败（HTTP 503），不输出 DSN、SQL 或请求数据。
 - 连接超时 5 秒、锁等待 10 秒、SQL statement timeout 30 秒、事务空闲超时 60 秒。它们不是 Worker/模型的执行截止时间。不透明的提交失败不自动重放；原 idempotency key 可以查询/重试提交。
 - 同一 schema 只允许同一版本的受信 Harness 代码及兼容配置访问，禁止外部应用绕过锁直接写表。数据库角色能读取该 schema 的完整数据，不是强租户隔离。跨主机要同步系统时钟，token 到期依据应用时间。
 
-这是生产基础设施第一步，不是吞吐量优先的分布式队列：全 schema 锁保守且有争用，默认每事务建立连接，v0.12.0 提供可选有界连接池；尚无行级并发。Structured Agent 和新 relational graph adapter 提供 lease/fencing。未启用租约的 Worker claim 依然持久，只有确认原 Worker 已终止才允许 Host 恢复。已保留但未结算的模型调用不把账本清零。
+这是生产基础设施第一步：同租户事务与 Host 管理仍可能竞争；默认每事务建立连接，v0.12.0 提供可选有界连接池，v0.14.0 提供受管跨租户行级并行。Structured Agent 和新 relational graph adapter 提供 lease/fencing。未启用租约的 Worker claim 依然持久，只有确认原 Worker 已终止才允许 Host 恢复。已保留但未结算的模型调用不把账本清零。
 
 ## 2. 本机 SQLite 方式（原有用户无需迁移）
 

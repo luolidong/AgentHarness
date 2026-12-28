@@ -20,6 +20,8 @@ from harness_core.store import RelationalTaskStore
 from harness_core.storage import SQLiteBackend
 from harness_core import fencing, checkpoints
 
+CONTROL_STORAGE_VERSION = 4
+
 ROLES = {"requester", "worker", "reviewer", "auditor"}
 
 
@@ -52,30 +54,32 @@ class _ManagedStore(RelationalTaskStore):
                     raise ValueError("bootstrap managed storage first")
                 if tables:
                     raise ValueError("use a new database/schema; legacy storage cannot be silently converted")
-                db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=3))")
-                db.execute("INSERT INTO control_mode VALUES(3)")
+                db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=4))")
+                db.execute("INSERT INTO control_mode VALUES(4)")
             else:
                 version = db.execute("SELECT version FROM control_mode").fetchone()
-                if version is None or version["version"] not in (1,2,3):
+                if version is None or version["version"] not in (1,2,3,4):
                     raise ValueError("unknown control database version")
-                if version["version"]!=3:
+                if version["version"]!=CONTROL_STORAGE_VERSION:
                     if not upgrade:
                         raise ValueError("offline managed storage upgrade required")
                     # Offline additive upgrade. Old binaries must be stopped
-                    # before opening v3; they reject this marker on restart.
-                    db.execute("CREATE TABLE control_mode_v3(version INTEGER PRIMARY KEY CHECK(version=3))")
-                    db.execute("INSERT INTO control_mode_v3 VALUES(3)")
+                    # before opening v4; they reject this marker on restart.
+                    db.execute("CREATE TABLE control_mode_v4(version INTEGER PRIMARY KEY CHECK(version=4))")
+                    db.execute("INSERT INTO control_mode_v4 VALUES(4)")
                     db.execute("DROP TABLE control_mode")
-                    db.execute("ALTER TABLE control_mode_v3 RENAME TO control_mode")
+                    db.execute("ALTER TABLE control_mode_v4 RENAME TO control_mode")
             self._create_schema(db)
 
     @contextmanager
-    def _tx(self):
+    def _tx(self, *, partitioned=False, require_exclusive=False):
         current = getattr(self._local, "db", None)
         if current is not None:
+            if require_exclusive and current.partitioned:
+                raise PermissionError("Host transaction requires exclusive storage lock")
             yield current
             return
-        with self._backend.transaction() as db:
+        with self._backend.transaction(partitioned=partitioned) as db:
             self._local.db = db
             try:
                 yield db
@@ -106,7 +110,7 @@ class ControlPlane:
         self._store = _ManagedStore(backend,initialize=initialize,upgrade=upgrade)
         self._runtime = HarnessRuntime(registry, self._store)
         self.path = self._store.path
-        with self._store._tx() as db:
+        with self._store._tx(require_exclusive=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS control_tenants(
                 tenant TEXT PRIMARY KEY, max_calls INTEGER NOT NULL, max_active_tasks INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS control_principals(
@@ -122,6 +126,8 @@ class ControlPlane:
             db.execute("""CREATE INDEX IF NOT EXISTS control_assignment_tenant ON control_assignments(tenant)""")
             fencing.schema(db)
             checkpoints.schema(db)
+            from harness_core.execution import _schema
+            _schema(db)
             db.execute("""CREATE TABLE IF NOT EXISTS control_proposals(
                 task_id TEXT NOT NULL REFERENCES control_assignments(task_id), call_id TEXT NOT NULL,
                 tool TEXT NOT NULL, arguments_json TEXT NOT NULL, binding TEXT NOT NULL,
@@ -146,7 +152,7 @@ class ControlPlane:
         _id(tenant)
         _bounded_int(max_calls, 0, 100)
         _bounded_int(max_active_tasks, 1, 10000)
-        with self._store._tx() as db:
+        with self._store._tx(require_exclusive=True) as db:
             if db.execute("SELECT 1 FROM control_tenants WHERE tenant=?", (tenant,)).fetchone():
                 raise ValueError("tenant already exists")
             db.execute("INSERT INTO control_tenants VALUES(?,?,?)", (tenant, max_calls, max_active_tasks))
@@ -172,7 +178,7 @@ class ControlPlane:
             raise ValueError("too many grants")
         encoded = encode({"grants": normalized}, 65536)
         token = secrets.token_urlsafe(32)
-        with self._store._tx() as db:
+        with self._store._tx(require_exclusive=True) as db:
             if not db.execute("SELECT 1 FROM control_tenants WHERE tenant=?", (tenant,)).fetchone():
                 raise ValueError("unknown tenant")
             if db.execute("SELECT 1 FROM control_principals WHERE tenant=? AND actor=?", (tenant, actor)).fetchone():
@@ -185,17 +191,27 @@ class ControlPlane:
     def revoke_principal(self, tenant, actor):
         _id(tenant)
         _id(actor)
-        with self._store._tx() as db:
+        with self._store._tx(require_exclusive=True) as db:
             if db.execute("UPDATE control_principals SET revoked=1 WHERE tenant=? AND actor=?", (tenant, actor)).rowcount != 1:
                 raise ValueError("unknown principal")
             self._event(db, self._host(tenant), "revoke_principal", "allowed", subject=actor)
+
+    def configure_route_guard(self, tenant, route, *, max_calls_per_minute=0,
+                              failure_threshold=0, cooldown_seconds=60, max_latency_ms=0):
+        """Host-only persistent route policy; no provider secrets or SDK."""
+        from harness_core import route_guard
+        _id(tenant)
+        with self._store._tx(require_exclusive=True) as db:
+            route_guard.configure(db,tenant,route,max_calls_per_minute=max_calls_per_minute,
+                failure_threshold=failure_threshold,cooldown_seconds=cooldown_seconds,max_latency_ms=max_latency_ms)
+            self._event(db,self._host(tenant),"configure_route_guard","allowed",subject=route)
 
     def recover_task(self, tenant, task_id, *, confirmed_stopped):
         """Host-only administrative recovery after confirming a worker stopped."""
         _id(tenant)
         if confirmed_stopped is not True:
             raise ValueError("confirm previous worker stopped")
-        with self._store._tx() as db:
+        with self._store._tx(require_exclusive=True) as db:
             if not db.execute("SELECT 1 FROM control_assignments WHERE tenant=? AND task_id=?",
                               (tenant, task_id)).fetchone():
                 raise PermissionError("task unavailable")
@@ -212,11 +228,17 @@ class ControlPlane:
         return self._principal(db.execute("SELECT * FROM control_principals WHERE tenant=? AND actor=?",
                                           (tenant, actor)).fetchone())
 
-    def _authenticate(self, db, token):
+    def _authenticate(self, db, token, *, bind=False):
         if not isinstance(token, str) or not 1 <= len(token) <= 256:
             raise PermissionError("identity unavailable")
-        return self._principal(db.execute("SELECT * FROM control_principals WHERE token_hash=?",
-                                          (_digest(token),)).fetchone())
+        row=db.execute("SELECT * FROM control_principals WHERE token_hash=?",(_digest(token),)).fetchone()
+        principal=self._principal(row)
+        if bind:
+            # The shared schema lock excludes Host changes to principal rows.
+            # Revalidate expiry after waiting, against the same immutable row.
+            if db.bind_tenant(principal.tenant):
+                principal=self._principal(row)
+        return principal
 
     @staticmethod
     def _grant(principal, plugin_id, version, tools):
@@ -249,8 +271,10 @@ class ControlPlane:
     def _op(self, token, action, fn, task_id=None):
         p = None
         try:
-            with self._store._tx() as db:
-                p = self._authenticate(db, token)
+            with self._store._tx(partitioned=True) as db:
+                # Authentication derives the tenant from the trusted token digest,
+                # not caller input. Recheck expiry after waiting for its row lock.
+                p = self._authenticate(db, token, bind=True)
                 result = fn(db, p)
                 # A direct tool exception that consumed its budget must commit.
                 outcome = "failed" if isinstance(result, _ToolFailure) else "allowed"
@@ -352,8 +376,7 @@ class ManagedRuntime:
             self._plane._participants(db, a, task)
             # Check and claim in the same transaction: an H1 caller must not
             # race past configuration of a pinned H2 task.
-            from harness_core.execution import ExecutionLedger, RunPolicy, _schema
-            _schema(db)
+            from harness_core.execution import ExecutionLedger, RunPolicy
             run = db.execute("SELECT 1 FROM execution_runs WHERE task_id=?", (task.id,)).fetchone()
             if run:
                 if not isinstance(execution_policy, RunPolicy):

@@ -4,7 +4,7 @@
 
 ## 1. 启用与升级
 
-**历史 v0.11.0 发布说明**（当前版本请遵守 [v1/v2 到 v3 升级指南](distributed-checkpoints.md)）。已有 v0.10.0 或更早受管数据库（control schema v1）：先停止所有旧版本 API 和 Worker，确认无旧进程仍在运行，备份数据库，再显式升级。新版本拒绝在未升级的 v1 数据库上直接 serve/worker；旧版本重新打开 v2 会拒绝。不可滚动混跑 v1/v2（二进制已经在运行的旧进程不会自动感知 schema 版本更新）。
+**历史 v0.11.0 发布说明**（当前版本请遵守 [v1/v2/v3 到 v4 升级指南](resource-governance.md)）。已有 v0.10.0 或更早受管数据库（control schema v1）：先停止所有旧版本 API 和 Worker，确认无旧进程仍在运行，备份数据库，再显式升级。新版本拒绝在未升级的 v1 数据库上直接 serve/worker；旧版本重新打开 v2 会拒绝。不可滚动混跑 v1/v2（二进制已经在运行的旧进程不会自动感知 schema 版本更新）。
 
 SQLite：
 

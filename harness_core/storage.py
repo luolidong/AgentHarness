@@ -1,8 +1,9 @@
 """Relational transaction backends for trusted Host deployments.
 
 The managed business/control/queue operations use the same transaction on
-both engines. PostgreSQL serializes these transactions per dedicated schema
-with a transaction-scoped advisory lock; it is not an expiring worker lease.
+both engines. PostgreSQL scoped transactions share a schema advisory lock and take an
+exclusive row lock for the authenticated tenant. Host operations take the
+exclusive schema lock. Neither lock is an expiring worker lease.
 """
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,6 +22,9 @@ class RelationalTransaction(Protocol):
     identity: str
     ordinal: str
     order_column: str
+    for_update: str
+    partitioned: bool
+    def bind_tenant(self, tenant: str) -> bool: ...
     def execute(self, statement: str, parameters=()): ...
     def tables(self) -> set[str]: ...
     def clock_ms(self) -> int: ...
@@ -28,19 +32,47 @@ class RelationalTransaction(Protocol):
 
 class RelationalBackend(Protocol):
     path: str
-    def transaction(self, *, initialize: bool = False) -> ContextManager[RelationalTransaction]: ...
+    def transaction(self, *, initialize: bool = False, partitioned: bool = False) -> ContextManager[RelationalTransaction]: ...
 
 
-class _SQLiteTransaction:
+class _TenantTransaction:
+    """One authenticated tenant per scoped transaction (including nested calls)."""
+    def __init__(self, partitioned):
+        self.partitioned=partitioned
+        self._tenant=None
+
+    def bind_tenant(self, tenant):
+        if not self.partitioned:
+            return False
+        if self._tenant is not None:
+            if self._tenant!=tenant:
+                raise PermissionError("cross-tenant transaction denied")
+            return False
+        waited=self._lock_tenant(tenant)
+        self._tenant=tenant
+        return waited
+
+    def _require_bound(self):
+        if self.partitioned and self._tenant is None:
+            raise PermissionError("tenant lock required")
+
+
+class _SQLiteTransaction(_TenantTransaction):
     identity = "INTEGER PRIMARY KEY AUTOINCREMENT"
     ordinal = ""
     order_column = "rowid"
+    for_update = ""
 
-    def __init__(self, connection):
+    def __init__(self, connection, partitioned):
+        super().__init__(partitioned)
         self._connection = connection
         self._clock = None
 
+    def _lock_tenant(self, tenant):
+        return False  # BEGIN IMMEDIATE already excludes all writers
+
     def clock_ms(self):
+        self._require_bound()
         # Snapshot after acquiring the write lock. Nested task operations
         # share an authorization snapshot until this transaction commits.
         if self._clock is None:
@@ -63,14 +95,16 @@ class SQLiteBackend:
             raise ValueError("durable repository requires a file")
 
     @contextmanager
-    def transaction(self, *, initialize=False):
+    def transaction(self, *, initialize=False, partitioned=False):
+        if initialize and partitioned:
+            raise ValueError("initialization requires exclusive storage transaction")
         try:
             db = sqlite3.connect(self.path, timeout=10)
             db.row_factory = sqlite3.Row
             try:
                 db.execute("PRAGMA foreign_keys=ON")
                 db.execute("BEGIN IMMEDIATE")
-                yield _SQLiteTransaction(db)
+                yield _SQLiteTransaction(db,partitioned)
                 db.commit()
             except BaseException:
                 db.rollback()
@@ -83,17 +117,28 @@ class SQLiteBackend:
             raise StorageUnavailable("database operation failed") from None
 
 
-class _PostgresTransaction:
+class _PostgresTransaction(_TenantTransaction):
     identity = "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
     ordinal = ", insertion_order BIGINT GENERATED ALWAYS AS IDENTITY"
     order_column = "insertion_order"
+    for_update = " FOR UPDATE"
 
-    def __init__(self, connection, schema):
+    def __init__(self, connection, schema, partitioned):
+        super().__init__(partitioned)
         self._connection = connection
         self._schema = schema
         self._clock = None
 
+    def _lock_tenant(self, tenant):
+        # NO KEY UPDATE excludes other scoped writers for this tenant, without
+        # excluding unrelated foreign-key checks on the referenced primary key.
+        if self.execute("SELECT tenant FROM control_tenants WHERE tenant=? FOR NO KEY UPDATE",
+                        (tenant,)).fetchone() is None:
+            raise PermissionError("tenant unavailable")
+        return True
+
     def clock_ms(self):
+        self._require_bound()
         if self._clock is None:
             self._clock=self.execute("SELECT CAST(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())*1000 AS BIGINT) AS ms").fetchone()["ms"]
         return self._clock
@@ -176,7 +221,9 @@ class PostgresBackend:
                     self._slots.release()
 
     @contextmanager
-    def transaction(self, *, initialize=False):
+    def transaction(self, *, initialize=False, partitioned=False):
+        if initialize and partitioned:
+            raise ValueError("initialization requires exclusive storage transaction")
         # Import only for explicitly selected PostgreSQL deployments.
         try:
             import psycopg
@@ -188,11 +235,15 @@ class PostgresBackend:
             with self._connection(lambda:psycopg.connect(self._dsn,connect_timeout=5,row_factory=dict_row)) as db, db.transaction():
                 # READ COMMITTED is required: after waiting on the lock, the
                 # next statement must see the previous transaction's changes.
-                db.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-                db.execute("SET LOCAL lock_timeout = '10s'")
-                db.execute("SET LOCAL statement_timeout = '30s'")
-                db.execute("SET LOCAL idle_in_transaction_session_timeout = '60s'")
-                db.execute("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(%s,0))",
+                # Static transaction settings in one round trip. Quoted schema
+                # is Host configuration, never a tenant/request identifier.
+                db.execute(sql.SQL("""SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+                    SET LOCAL lock_timeout = '10s';
+                    SET LOCAL statement_timeout = '30s';
+                    SET LOCAL idle_in_transaction_session_timeout = '60s';
+                    SET LOCAL search_path TO {}, pg_catalog""").format(sql.Identifier(self.schema)))
+                lock = "pg_advisory_xact_lock_shared" if partitioned else "pg_advisory_xact_lock"
+                db.execute(f"SELECT pg_catalog.{lock}(pg_catalog.hashtextextended(%s,0))",
                            ("quant-harness:managed:v1:"+self.schema,))
                 present=db.execute("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=%s",
                                    (self.schema,)).fetchone()
@@ -200,9 +251,7 @@ class PostgresBackend:
                     if not initialize:
                         raise ValueError("bootstrap PostgreSQL schema first")
                     db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(self.schema)))
-                # Never use the caller's default search_path or public schema.
-                db.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(self.schema)))
-                yield _PostgresTransaction(db,self.schema)
+                yield _PostgresTransaction(db,self.schema,partitioned)
                 # Transaction context commits on success and rolls back on error.
                 # Any exception discards the connection; never retry a commit.
         except psycopg.Error as exc:
