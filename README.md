@@ -3,7 +3,7 @@
 面向 AI + 量化金融的企业级 Agent Harness 研发项目。
 采用 **AI 智能控制平面 + 确定性量化执行平面**，以可靠、可扩展、可追溯的研究与模拟交易为优先目标。
 
-当前版本：`0.1.0`（M0 工程启动）。本项目尚未达到生产级或实盘可用标准。
+当前版本：`0.2.0`（M1 研究 Runtime）。本项目尚未达到生产级或实盘可用标准。
 
 ## 已实现
 
@@ -12,8 +12,10 @@
 - 独立、确定性的价格序列收益和最大回撤计算。
 - 无网络、LLM API Key 或第三方运行时依赖的合成数据演示。
 - 单元测试和命令行集成测试。
+- 真正的 Deep Agents / LangGraph 研究图、原生 Skill、模型调用限制和人工审批。
+- SQLite 持久化任务、数据与 Skill 快照、图 checkpoint、业务审批、预算和审计；可显式恢复失败任务。
 
-尚未实现：Deep Agents / LangGraph Runtime、真实行情、策略回测、持久化、子智能体、模拟撮合、独立交易风控、券商接入以及实盘交易。NautilusTrader 是待验证的执行引擎候选，不是当前依赖。
+尚未实现：真实行情、策略回测、生产级长期记忆和 RBAC、多角色研究智能体、模拟撮合、独立交易风控、券商接入以及实盘交易。NautilusTrader 是待验证的执行引擎候选，不是当前依赖。
 
 ## 快速开始
 
@@ -27,6 +29,19 @@ python -m unittest discover -s tests -v
 ```
 
 如系统将 Python 3 命名为 `python3`，替换以上命令即可。无需安装第三方库。CLI 以合成收盘价 [100, 120, 90, 110] 演示，总收益为 10%、最大回撤为 25%，同时输出工具调用审计。这些数值**不是投资策略收益，也不代表真实市场表现**。
+
+## M1 研究 Harness（无 API Key 示例）
+
+推荐 Python 3.12，在虚拟环境中安装锁定依赖：
+
+```bash
+python -m pip install -r requirements-agent.lock
+python -m unittest discover -s tests -v
+python -m examples.m1_demo --decision approve
+python -m examples.m1_demo --decision reject
+```
+
+示例用脚本化模型驱动真实 Deep Agents / LangGraph，不调用真实 LLM API。批准前不会执行领域计算，拒绝不会消耗计算预算。参见 [M1 Runtime 运行与集成指南](docs/m1-runtime.md)。
 
 ## 架构
 
@@ -59,7 +74,8 @@ docs/              # 项目设计和里程碑
 - [开发路线及验收](docs/roadmap.md)
 - [M0 工程计划](docs/superpowers/plans/2026-12-28-bootstrap.md)
 - [协作与安全约束](AGENTS.md)
+- [M1 研究 Runtime 设计与计划](docs/superpowers/plans/2026-12-28-m1-research-runtime.md)
 
 ## 重要边界
 
-当前工具会话是单进程同步技术验证，并不是安全沙箱；审计不持久化，不具备租户隔离，不承诺盈利，不支持真实资金交易。不要把未经审核的外部代码注册为工具。项目目前公开，严禁在代码、配置、日志或测试中提交任何账户信息或密钥。
+M0 工具会话是单进程内存验证，M1 提供 SQLite 持久化研究运行时。两者均不是安全沙箱；M1 不具备租户隔离和生产级操作者认证，不承诺盈利，不支持真实资金交易。不要把未经审核的外部代码注册为工具。项目目前公开，严禁在代码、配置、日志或测试中提交任何账户信息或密钥。
