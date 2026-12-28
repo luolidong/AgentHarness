@@ -2,7 +2,7 @@ services:
   api:
     build: .
     user: "${HARNESS_UID:-1000}:${HARNESS_GID:-1000}"
-    command: ["serve", "--db", "/data/harness.sqlite", "--host", "0.0.0.0", "--port", "8080"]
+    command: ["serve", "--db", "/data/harness.sqlite", "--host", "0.0.0.0", "--port", "8080", "--http-concurrency", "${HARNESS_HTTP_CONCURRENCY:-32}", "--json-logs"]
     ports:
       - "127.0.0.1:${HARNESS_PORT:-8080}:8080"
     volumes:
@@ -12,7 +12,7 @@ services:
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2).read()"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2).read()"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -20,7 +20,7 @@ services:
   worker:
     build: .
     user: "${HARNESS_UID:-1000}:${HARNESS_GID:-1000}"
-    command: ["worker", "--db", "/data/harness.sqlite", "--token-file", "/run/secrets/worker.token"]
+    command: ["worker", "--db", "/data/harness.sqlite", "--token-file", "/run/secrets/worker.token", "--concurrency", "${HARNESS_WORKER_CONCURRENCY:-1}", "--json-logs"]
     volumes:
       - ./.qh/service/db:/data
       - ./.qh/service/credentials/worker.token:/run/secrets/worker.token:ro
@@ -28,6 +28,7 @@ services:
     tmpfs: ["/tmp"]
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 60s
     depends_on:
       api:
         condition: service_healthy

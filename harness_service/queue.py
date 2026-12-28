@@ -16,6 +16,10 @@ from harness_core.execution import ExecutionLedger, RunPolicy, _schema
 from harness_core import fencing
 
 STATES = ("ready", "claimed", "parked", "blocked", "done")
+CLAIM_SCAN_LIMIT = 64
+TASK_STATES = ("created","running","waiting_approval","failed","succeeded","cancelled")
+ATTEMPT_STATES = ("reserved","succeeded","failed","overrun")
+BLOCK_REASONS = ("authorization","state_conflict","worker_error","task_failed","lease_recovery_limit","recovered")
 
 
 @dataclass(frozen=True)
@@ -86,6 +90,9 @@ class RelationalTaskQueue:
                 created_at TEXT NOT NULL DEFAULT (CAST(CURRENT_TIMESTAMP AS TEXT)){db.ordinal},
                 UNIQUE(tenant,requester,key_hash))""")
             db.execute("CREATE INDEX IF NOT EXISTS service_ready ON service_jobs(tenant,state)")
+            db.execute("CREATE INDEX IF NOT EXISTS control_assignment_worker ON control_assignments(tenant,worker,task_id)")
+            if db.order_column!="rowid":
+                db.execute(f"CREATE INDEX IF NOT EXISTS service_ready_order ON service_jobs(tenant,state,{db.order_column})")
 
     def session(self, token, claim=None):
         if claim is not None and not isinstance(claim,JobClaim):
@@ -219,6 +226,47 @@ class RelationalTaskQueue:
             return counts
         return self.session(token)._op("service_metrics",op)
 
+    def operations(self, token):
+        """Durable tenant-wide operations snapshot; same auditor boundary as metrics."""
+        def op(db,p):
+            self.plane._role(p,"auditor")
+            now=db.clock_ms()
+            def grouped(sql,keys):
+                result={key:0 for key in keys}
+                result["other"]=0
+                for row in db.execute(sql,(p.tenant,)):
+                    key=row["category"]
+                    result[key if key in keys else "other"]+=int(row["n"])
+                return result
+            queue={s:0 for s in STATES}
+            for row in db.execute("SELECT state,count(*) AS n FROM service_jobs WHERE tenant=? GROUP BY state",(p.tenant,)):
+                queue[row["state"]]=int(row["n"])
+            tasks=grouped("""SELECT t.status AS category,count(*) AS n FROM service_jobs j
+                JOIN harness_tasks t ON t.id=j.task_id WHERE j.tenant=? GROUP BY t.status""",TASK_STATES)
+            blocked=grouped("""SELECT reason AS category,count(*) AS n FROM service_jobs
+                WHERE tenant=? AND state='blocked' GROUP BY reason""",BLOCK_REASONS)
+            leases=db.execute("""SELECT
+                count(f.task_id) AS enrolled,
+                coalesce(sum(CASE WHEN j.state='claimed' AND f.expires_ms>? THEN 1 ELSE 0 END),0) AS active_claims,
+                coalesce(sum(CASE WHEN j.state='claimed' AND f.expires_ms<=? THEN 1 ELSE 0 END),0) AS expired_claims,
+                coalesce(sum(CASE WHEN j.state='claimed' AND f.task_id IS NULL THEN 1 ELSE 0 END),0) AS unleased_claims,
+                coalesce(sum(CASE WHEN j.state='claimed' AND f.task_id IS NOT NULL AND f.expires_ms IS NULL THEN 1 ELSE 0 END),0) AS missing_fence_claims,
+                coalesce(sum(f.recoveries),0) AS recoveries
+                FROM service_jobs j LEFT JOIN control_fences f ON f.task_id=j.task_id WHERE j.tenant=?""",
+                (now,now,p.tenant)).fetchone()
+            attempts=grouped("""SELECT e.status AS category,count(*) AS n FROM service_jobs j
+                JOIN execution_attempts e ON e.task_id=j.task_id WHERE j.tenant=? GROUP BY e.status""",ATTEMPT_STATES)
+            latency=db.execute("""SELECT count(e.latency_ms) AS n,sum(e.latency_ms) AS total,
+                min(e.latency_ms) AS low,max(e.latency_ms) AS high FROM service_jobs j
+                JOIN execution_attempts e ON e.task_id=j.task_id WHERE j.tenant=?""",(p.tenant,)).fetchone()
+            n=int(latency["n"])
+            return {"observed_at_ms":now,"queue":queue,"tasks":tasks,"blocked_reasons":blocked,
+                    "leases":{k:int(v) for k,v in dict(leases).items()},
+                    "model_attempts":attempts,
+                    "model_latency_ms":{"count":n,"sum":int(latency["total"] or 0),
+                        "min":int(latency["low"]) if n else None,"max":int(latency["high"]) if n else None}}
+        return self.session(token)._op("service_operations",op)
+
     def cancel(self, token, task_id):
         runtime=self.session(token)
         def op(db,p,task,a,job):
@@ -288,7 +336,8 @@ class RelationalTaskQueue:
             self.plane._role(p,"worker")
             self._recover_expired(db,p)
             rows=db.execute(f"""SELECT j.* FROM service_jobs j JOIN control_assignments a ON j.task_id=a.task_id
-                WHERE j.state='ready' AND a.tenant=? AND a.worker=? ORDER BY j.{db.order_column}""",(p.tenant,p.actor)).fetchall()
+                WHERE j.state='ready' AND j.tenant=? AND a.tenant=? AND a.worker=?
+                ORDER BY j.{db.order_column} LIMIT ?""",(p.tenant,p.tenant,p.actor,CLAIM_SCAN_LIMIT)).fetchall()
             for job in rows:
                 try:
                     task,a=self.plane._access(db,p,job["task_id"],"worker")

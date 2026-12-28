@@ -1,6 +1,8 @@
 """Standard-library-only structured model loop, with H1 independent approval."""
 from uuid import uuid4
 
+from harness_core.storage import StorageUnavailable
+
 from harness_core.contracts import ApprovalRequest, encode
 from harness_core.execution import ExecutionLedger, ModelGateway, ModelReply, ModelProvider, RunPolicy
 
@@ -101,6 +103,10 @@ class StructuredAgent:
                     return task
                 state = self.ledger.snapshot(task_id)
                 self._apply(task_id, self._action(task_id, self._request(task, state)))
+        except StorageUnavailable:
+            # An uncertain commit is not an ordinary model error. Leave the
+            # durable running/terminal state for fenced or Host recovery.
+            raise
         except Exception:
             # Revocation after a model call may prevent the worker from finishing;
             # trusted host recovery is then required, with reservation retained.

@@ -133,6 +133,19 @@ while True: time.sleep(1)
         self.assertEqual(q.get(self.tokens["requester"],tid)["answer"],"Recovered")
         self.assertEqual(q.execution(self.tokens["requester"],tid)["usage"]["model_calls"],2)
 
+    def test_storage_failure_leaves_running_graph_for_fenced_recovery(self):
+        from unittest.mock import patch
+        from harness_core.storage import StorageUnavailable
+        tid=self.task()["id"]
+        with patch.object(RelationalCheckpointSaver,"get_tuple",side_effect=StorageUnavailable("unknown")):
+            with self.assertRaises(StorageUnavailable):
+                Worker(self.queue,self.tokens["worker"],self.catalog()).run_once()
+        view=self.queue.get(self.tokens["requester"],tid)
+        self.assertEqual((view["queue"],view["status"]),("claimed","running"))
+        self.expire(tid)
+        Worker(self.reopened(),self.tokens["worker"],self.catalog(self.tool_call())).run_once()
+        self.assertEqual(self.queue.get(self.tokens["requester"],tid)["queue"],"parked")
+
     def test_checkpoint_quota_rollback_and_revocation(self):
         from unittest.mock import patch
         tid=self.task()["id"]

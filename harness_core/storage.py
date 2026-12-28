@@ -64,18 +64,23 @@ class SQLiteBackend:
 
     @contextmanager
     def transaction(self, *, initialize=False):
-        db = sqlite3.connect(self.path, timeout=10)
-        db.row_factory = sqlite3.Row
         try:
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("BEGIN IMMEDIATE")
-            yield _SQLiteTransaction(db)
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+            db = sqlite3.connect(self.path, timeout=10)
+            db.row_factory = sqlite3.Row
+            try:
+                db.execute("PRAGMA foreign_keys=ON")
+                db.execute("BEGIN IMMEDIATE")
+                yield _SQLiteTransaction(db)
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+        except sqlite3.OperationalError:
+            # Match PostgreSQL's sanitized failure contract. Do not retry a
+            # transaction (including one whose commit outcome is unknown).
+            raise StorageUnavailable("database operation failed") from None
 
 
 class _PostgresTransaction:

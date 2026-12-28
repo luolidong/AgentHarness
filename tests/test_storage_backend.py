@@ -86,6 +86,23 @@ class PostgreSQLContractTest(unittest.TestCase):
             with backend.transaction():
                 pass
 
+    def test_real_postgres_connection_loss_during_transaction(self):
+        from harness_core.storage import PostgresBackend, StorageUnavailable
+        import psycopg
+        backend=PostgresBackend(self.dsn,schema=self.schema,pool_size=1)
+        self.addCleanup(backend.close)
+        with self.assertRaises(StorageUnavailable):
+            with backend.transaction() as db:
+                pid=db.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+                db.execute("INSERT INTO control_tenants VALUES('killed_transaction',1,1)")
+                with psycopg.connect(self.dsn,autocommit=True) as admin:
+                    self.assertTrue(admin.execute("SELECT pg_terminate_backend(%s)",(pid,)).fetchone()[0])
+                db.execute("SELECT 1")
+        # No replay; a fresh connection sees the rollback.
+        with backend.transaction() as db:
+            self.assertNotEqual(db.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"],pid)
+            self.assertIsNone(db.execute("SELECT 1 FROM control_tenants WHERE tenant='killed_transaction'").fetchone())
+
     def cleanup_schema(self):
         import psycopg
         from psycopg import sql

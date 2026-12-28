@@ -2,7 +2,7 @@
 
 **以通用企业级 Agent Harness 为产品，以量化研究为参考业务插件。** 框架不依赖量化领域；业务、模型与持久化实现通过明确的边界组合，不在 Runtime 内编写业务分支。
 
-当前版本：`0.12.0`（H3b-3 跨节点 Graph checkpoint、fencing 与 PostgreSQL 有界连接池）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
+当前版本：`0.13.0`（H3b-4 运行可观测性、有界并发、安全退避与容量基准）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
 
 ## 通用能力
 
@@ -13,6 +13,20 @@
 - 业务上下文及结果摘要由插件显式定义，完整结果保留在 Host 侧；默认摘要为空。
 - 量化研究插件与离线工单分析插件共用同一 Runtime、存储和图。
 - H1 受管模式：持久化身份/租户、四类角色、版本和工具级授权、任务分配、独立审批、凭证过期/撤销、租户任务限额、身份审计。
+
+## H3b-4：生产运行基础与容量测试
+
+- Worker `--concurrency 1..16`、API `--http-concurrency 1..128` 限制本进程并发；过载 HTTP 返回 503，领取任务每次最多检查 64 个候选。
+- `/livez` 独立进程探针、`/readyz` 数据库就绪探针（兼容 `/healthz`）、auditor 可通过 `GET /v1/operations` 查询本租户队列、租约、阻断原因、模型账本与延迟聚合。
+- 可选 `--json-logs` 输出脱敏 Host JSON 事件；HTTP 生成 `X-Request-ID`。模型/工具 payload 和凭证不会进入框架事件。
+- 存储故障只退避后进入正常 scheduler，不重放不确定的事务；Worker 收到停止信号后正常 drain，已领取任务仍保留原有 fencing 保护。
+- 使用全离线多租户、量化/工单混合基准验证吞吐和延迟，不依赖真实模型或金融账户。
+
+```bash
+python -m examples.capacity_benchmark --tasks 64 --workers 4 --tenants 4
+```
+
+本阶段保持 schema v3（已有 v3 不需 upgrade）。参阅 [运行、可观测性与容量基准](docs/operations.md)；PostgreSQL 仍采用保守 schema 事务锁，不能将合成性能数据当作生产 SLO。
 
 ## H3b-3：跨节点 Graph checkpoint
 

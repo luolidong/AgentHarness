@@ -6,6 +6,8 @@ isolation; this standard-library HTTP server is a single-host reference.
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
+import time
+from uuid import uuid4
 from threading import BoundedSemaphore
 from urllib.parse import urlsplit
 
@@ -38,9 +40,12 @@ class _Server(ThreadingHTTPServer):
     daemon_threads=True
     request_queue_size=32
 
-    def __init__(self, address, handler, queue):
+    def __init__(self, address, handler, queue, *, events=None,max_connections=32):
+        if type(max_connections) is not int or not 1<=max_connections<=128:
+            raise ValueError("HTTP concurrency must be 1..128")
         self.queue=queue
-        self._slots=BoundedSemaphore(32)
+        self.events=events
+        self._slots=BoundedSemaphore(max_connections)
         super().__init__(address,handler)
 
     def get_request(self):
@@ -51,7 +56,12 @@ class _Server(ThreadingHTTPServer):
     def process_request(self,request,client_address):
         if not self._slots.acquire(blocking=False):
             try:
-                request.sendall(b'HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{"error":"busy"}')
+                rid=str(uuid4())
+                request.sendall(('HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\n'
+                                 'Content-Length: 16\r\nConnection: close\r\nCache-Control: no-store\r\n'
+                                 'X-Request-ID: '+rid+'\r\n\r\n{"error":"busy"}').encode("ascii"))
+                if self.events is not None:
+                    self.events.http(method="other",route="busy",status=503,duration_ms=0,request_id=rid)
             except OSError:
                 pass
             self.shutdown_request(request)
@@ -94,6 +104,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Connection","close")
+        self.send_header("X-Request-ID",getattr(self,"_request_id",None) or str(uuid4()))
         if status==401:
             self.send_header("WWW-Authenticate","Bearer")
         self.end_headers()
@@ -133,12 +144,20 @@ class _Handler(BaseHTTPRequestHandler):
         if method=="GET":
             if self.headers.get_all("Transfer-Encoding") or any(x!="0" for x in self.headers.get_all("Content-Length") or []):
                 raise _HttpError(400,"unexpected_body")
-            if path=="/healthz":
+            if path=="/livez":
+                self._route_name="livez"
+                return 200,{"status":"alive"}
+            if path in ("/healthz","/readyz"):
+                self._route_name=path[1:]
                 with queue.plane._store._tx() as db:
-                    db.execute("SELECT 1").fetchone()
+                    version=db.execute("SELECT version FROM control_mode").fetchone()
+                    if version is None or version["version"]!=3:
+                        raise _HttpError(503,"storage_unavailable")
+                    db.execute("SELECT 1 FROM service_jobs LIMIT 1").fetchone()
                 return 200,{"status":"ok"}
         token=self._token()
         if path=="/v1/tasks":
+            self._route_name="tasks"
             if method=="GET":
                 return 200,queue.list(token)
             keys=self.headers.get_all("Idempotency-Key") or []
@@ -146,30 +165,47 @@ class _Handler(BaseHTTPRequestHandler):
                 raise ValueError("idempotency key required")
             return 202,queue.submit(token,keys[0],self._body())
         if path=="/v1/metrics" and method=="GET":
+            self._route_name="metrics"
             return 200,queue.metrics(token)
+        if path=="/v1/operations" and method=="GET":
+            self._route_name="operations"
+            return 200,queue.operations(token)
         match=re.fullmatch(r"/v1/tasks/("+TASK_ID+r")(/.*)?",path)
         if not match:
             raise _HttpError(404,"not_found")
         task,suffix=match.group(1),match.group(2) or ""
         if method=="GET":
-            if not suffix: return 200,queue.get(token,task)
-            if suffix=="/pending": return 200,queue.pending(token,task)
-            if suffix=="/execution": return 200,queue.execution(token,task)
+            if not suffix:
+                self._route_name="task"
+                return 200,queue.get(token,task)
+            if suffix=="/pending":
+                self._route_name="pending"
+                return 200,queue.pending(token,task)
+            if suffix=="/execution":
+                self._route_name="execution"
+                return 200,queue.execution(token,task)
             result=re.fullmatch(r"/result/("+CALL_ID+r")",suffix)
-            if result: return 200,queue.result(token,task,result.group(1))
+            if result:
+                self._route_name="result"
+                return 200,queue.result(token,task,result.group(1))
         elif method=="POST":
             if suffix=="/review":
+                self._route_name="review"
                 spec=self._body()
                 if set(spec)!={"call_id","binding","approve"}:
                     raise ValueError("invalid review fields")
                 return 202,queue.review(token,task,spec["call_id"],spec["binding"],spec["approve"])
             if suffix in ("/cancel","/retry"):
+                self._route_name=suffix[1:]
                 if self._body():
                     raise ValueError("empty object required")
                 return 202,(queue.cancel if suffix=="/cancel" else queue.retry)(token,task)
         raise _HttpError(404,"not_found")
 
     def _handle(self,method):
+        started=time.monotonic()
+        self._request_id=str(uuid4())
+        self._route_name="unmatched"
         try:
             status,payload=self._route(method)
         except _HttpError as e:
@@ -192,6 +228,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(status,payload)
         except (OSError,ValueError):
             self.close_connection=True
+        finally:
+            if self.server.events is not None:
+                self.server.events.http(method=method,route=self._route_name,status=status,
+                    duration_ms=int((time.monotonic()-started)*1000),request_id=self._request_id)
 
     def do_GET(self):
         self._handle("GET")
@@ -200,5 +240,5 @@ class _Handler(BaseHTTPRequestHandler):
         self._handle("POST")
 
 
-def make_server(queue, host="127.0.0.1", port=8080):
-    return _Server((host,port),_Handler,queue)
+def make_server(queue, host="127.0.0.1", port=8080, *, events=None,max_connections=32):
+    return _Server((host,port),_Handler,queue,events=events,max_connections=max_connections)

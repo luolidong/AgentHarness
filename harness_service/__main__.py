@@ -43,10 +43,14 @@ def main(argv=None):
     serve=subs.add_parser("serve",help="Start the authenticated local HTTP API")
     serve.add_argument("--host",default="127.0.0.1")
     serve.add_argument("--port",type=int,default=8080)
+    serve.add_argument("--http-concurrency",type=int,default=32,help="Maximum concurrent HTTP connections (1..128)")
+    serve.add_argument("--json-logs",action="store_true",help="Emit sanitized JSON operations events to stderr")
     worker=subs.add_parser("worker",help="Poll jobs using the scoped worker credential")
     worker.add_argument("--token-file",type=Path,required=True)
     worker.add_argument("--once",action="store_true")
     worker.add_argument("--poll",type=float,default=.5)
+    worker.add_argument("--concurrency",type=int,default=1,help="Maximum active worker lanes in this process (1..16)")
+    worker.add_argument("--json-logs",action="store_true",help="Emit sanitized JSON operations events to stderr")
     recover=subs.add_parser("recover",help="Host: recover claim after confirming old worker stopped")
     recover.add_argument("--tenant",required=True)
     recover.add_argument("--task-id",required=True)
@@ -90,22 +94,28 @@ def main(argv=None):
         else:
             from harness_service.demo import open_demo
             plane,queue,catalog=open_demo(args.db,backend=backend,initialize=False,upgrade=args.command=="upgrade")
+        events=None
+        if getattr(args,"json_logs",False):
+            from harness_service.observability import JsonEvents
+            events=JsonEvents(sys.stderr)
         if args.command=="upgrade":
             print(json.dumps({"status":"upgraded","storage_version":3}))
         elif args.command=="serve":
-            with make_server(queue,args.host,args.port) as server:
+            with make_server(queue,args.host,args.port,events=events,max_connections=args.http_concurrency) as server:
                 print(json.dumps({"status":"listening","port":server.server_port}),flush=True)
                 server.serve_forever()
         elif args.command=="worker":
             token=args.token_file.read_text(encoding="utf-8").strip()
-            runner=Worker(queue,token,catalog)
+            runner=Worker(queue,token,catalog,events=events)
+            if not 1<=args.concurrency<=16 or (args.once and args.concurrency!=1):
+                raise ValueError("--once requires a single worker lane")
             if args.once:
                 print(json.dumps({"processed":runner.run_once()}))
             else:
                 stop=Event()
                 signal.signal(signal.SIGTERM,lambda *_:stop.set())
                 signal.signal(signal.SIGINT,lambda *_:stop.set())
-                runner.serve(poll_seconds=args.poll,stop=stop.is_set)
+                runner.serve(poll_seconds=args.poll,stop=stop.is_set,concurrency=args.concurrency)
         elif args.command=="recover":
             view=queue.recover_claim(args.tenant,args.task_id,confirmed_stopped=args.confirmed_stopped)
             print(json.dumps({k:view[k] for k in ("id","status","queue")}))

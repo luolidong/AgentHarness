@@ -10,6 +10,8 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
+from harness_core.storage import StorageUnavailable
+
 
 class GraphDriver:
     def __init__(self, store: Any, checkpoint_path: str | Path, model: Any):
@@ -65,6 +67,9 @@ class GraphDriver:
                     # Restart the failed node using the existing checkpoint.
                     graph.invoke(None, config)
                 return self._settle(task, graph)
+        except StorageUnavailable:
+            # Do not overwrite a task state whose commit may have succeeded.
+            raise
         except BaseException:
             self.store.finish(task_id, "failed")
             raise
@@ -107,6 +112,9 @@ class GraphDriver:
                 kind = "approve" if approve else "reject"
                 graph.invoke(Command(resume={"decisions": [{"type": kind}]}), config)
                 return self._settle(task, graph)
+        except StorageUnavailable:
+            # Do not overwrite a task state whose commit may have succeeded.
+            raise
         except BaseException:
             self.store.finish(task_id, "failed")
             raise

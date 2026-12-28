@@ -32,6 +32,7 @@ jobs:
           python -m examples.general_harness --plugin support --decision approve
           python -m examples.general_harness --plugin quant --decision approve
           python -m examples.general_harness --plugin support --decision reject
+          python -m examples.capacity_benchmark --tasks 8 --workers 2 --tenants 2
           python -m quant_harness
           python -m examples.m2_backtest
           python -m examples.m3_study
@@ -85,6 +86,7 @@ jobs:
           python -m harness_service bootstrap --data-dir .qh/service
           export HARNESS_UID=$(id -u)
           export HARNESS_GID=$(id -g)
+          export HARNESS_WORKER_CONCURRENCY=2
           docker compose up --build -d
           python -m examples.service_client --plugin support --decision approve --timeout 60
           python -m examples.service_client --plugin quant --decision reject --timeout 60

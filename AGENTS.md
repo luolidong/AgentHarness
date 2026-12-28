@@ -6,6 +6,7 @@
 - H3 API/Worker 只能使用 Host 注册的配置与固定策略；任务提交、审批和入队必须原子；不使用未经 fencing 的自动 claim 抢占，非租约/原生图任务恢复前确认旧 Worker 停止；不公开运维/凭证签发端点。
 - H3b 存储后端必须在同一事务保留 H1/H2/H3 安全不变量；PostgreSQL 专用 schema 仅由遵守同一事务锁协议的受信进程操作；不暴露 DSN、不得假定数据库事务锁等于 Worker fencing。
 - H3b-3 仅 Structured Agent 与 deep-agents-relational 可选择租约（后者必须启用），所有 worker task 操作及模型尝试必须同事务校验 task ID、claim、generation 和 DB deadline；schema v1/v2->v3 需停旧进程并确认后显式升级；图 checkpoint/pending writes 必须同事务校验 fence、任务与固定 adapter；禁止对未 fencing 的 checkpoint 自动接管或自动重放不确定的审批/工具结果。
+- H3b-4 运行指标只允许 auditor 读取本租户聚合；Host 日志只允许固定字段/枚举与系统生成 ID，不含 payload/凭证/原始异常；Worker 并发仅为本进程上限，不替代持久租户配额或 fencing。存储结果不确定时不自动重放事务、模型或结算；使用有界退避后按正常 scheduler 获取任务。
 - 业务插件使用统一 Tool/Skill/Task、权限审批与审计；必须有契约和非量化案例测试。当前仅可信 Host 注册的有限只读工具，不支持外部副作用。
 - 量化案例继续遵守双平面边界：quant 不导入 harness 或 LLM；模型不能直接访问交易凭据、真实订单接口或修改硬风控。
 - 默认离线研究/模拟环境；不自动连接真实资金。
