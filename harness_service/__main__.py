@@ -61,20 +61,21 @@ def main(argv=None):
         if command is not init:
             storage.add_argument("--db",type=Path,help="Existing local SQLite database")
         storage.add_argument("--postgres-dsn-file",type=Path,help="Trusted file containing PostgreSQL connection settings")
+        command.add_argument("--postgres-pool-size",type=int,default=0,help="Per-process connection pool (0 disables; max 32)")
         command.add_argument("--postgres-schema",help="Dedicated managed schema (default: harness)")
         command.add_argument("--config",type=Path,help="Trusted local deployment manifest")
     args=parser.parse_args(argv)
     os.umask(0o077)
+    backend=None
     try:
         deployment=None
-        backend=None
         if args.postgres_dsn_file:
             with args.postgres_dsn_file.open("rb") as f:
                 dsn=f.read(16385)
             if len(dsn)>16384:
                 raise ValueError("PostgreSQL configuration too large")
-            backend=PostgresBackend(dsn.decode("utf-8").strip(),schema=args.postgres_schema or "harness")
-        elif args.postgres_schema:
+            backend=PostgresBackend(dsn.decode("utf-8").strip(),schema=args.postgres_schema or "harness",pool_size=args.postgres_pool_size)
+        elif args.postgres_schema or args.postgres_pool_size:
             raise ValueError("PostgreSQL schema requires connection file")
         if args.config:
             from harness_service.config import load_deployment
@@ -90,7 +91,7 @@ def main(argv=None):
             from harness_service.demo import open_demo
             plane,queue,catalog=open_demo(args.db,backend=backend,initialize=False,upgrade=args.command=="upgrade")
         if args.command=="upgrade":
-            print(json.dumps({"status":"upgraded","storage_version":2}))
+            print(json.dumps({"status":"upgraded","storage_version":3}))
         elif args.command=="serve":
             with make_server(queue,args.host,args.port) as server:
                 print(json.dumps({"status":"listening","port":server.server_port}),flush=True)
@@ -115,7 +116,7 @@ def main(argv=None):
         return 0
     except ValueError as exc:
         if str(exc)=="offline managed storage upgrade required":
-            print("Storage v1 requires offline upgrade; stop old processes, back up and use upgrade --confirmed-stopped.",file=sys.stderr)
+            print("Storage requires offline upgrade; stop old processes, back up and use upgrade --confirmed-stopped.",file=sys.stderr)
         else:
             print("Service command failed; verify deployment, credential and task state.",file=sys.stderr)
         return 1
@@ -123,6 +124,9 @@ def main(argv=None):
         # No traceback with credentials, arguments, or provider exception text.
         print("Service command failed; verify deployment, credential and task state.",file=sys.stderr)
         return 1
+    finally:
+        if backend is not None:
+            backend.close()
     return 0
 
 

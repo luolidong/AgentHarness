@@ -6,6 +6,7 @@ with a transaction-scoped advisory lock; it is not an expiring worker lease.
 """
 from contextlib import contextmanager
 from pathlib import Path
+from threading import BoundedSemaphore, Lock
 import re
 import sqlite3
 from typing import ContextManager, Protocol
@@ -112,14 +113,62 @@ class PostgresBackend:
     The DSN is only held in memory and never used as the public repository path.
     No application-level automatic transaction retry (commit may be uncertain).
     """
-    def __init__(self, dsn, *, schema="harness"):
+    def __init__(self, dsn, *, schema="harness", pool_size=0):
         if not isinstance(dsn, str) or not 1 <= len(dsn) <= 16384 or "\x00" in dsn:
             raise ValueError("database connection configuration required")
         if not isinstance(schema, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", schema) or schema=="public" or schema.startswith("pg_") or schema=="information_schema":
             raise ValueError("dedicated PostgreSQL schema required")
+        if type(pool_size) is not int or not 0<=pool_size<=32:
+            raise ValueError("invalid PostgreSQL pool size")
         self._dsn = dsn
+        self._slots=BoundedSemaphore(pool_size) if pool_size else None
+        self._lock=Lock()
+        self._idle=[]
+        self._closed=False
         self.schema = schema
         self.path = "postgresql:" + schema
+
+    def close(self):
+        """Close idle connections; checked-out connections close upon return."""
+        with self._lock:
+            self._closed=True
+            for db in self._idle:
+                db.close()
+            self._idle.clear()
+
+    @contextmanager
+    def _connection(self,connect):
+        # A bounded, lazy, process-local pool, with no background threads,
+        # retries, external pool dependency or connection-error logging.
+        if self._slots is not None and not self._slots.acquire(timeout=10):
+            raise StorageUnavailable("database connection pool exhausted")
+        db=None
+        reusable=False
+        try:
+            with self._lock:
+                if self._closed:
+                    raise StorageUnavailable("database backend closed")
+                while self._idle:
+                    candidate=self._idle.pop()
+                    if not candidate.closed and not candidate.broken:
+                        db=candidate
+                        break
+                    candidate.close()
+            if db is None:
+                db=connect()
+            yield db
+            reusable=True
+        finally:
+            try:
+                if db is not None:
+                    with self._lock:
+                        if self._slots is not None and reusable and not self._closed and not db.closed and not db.broken:
+                            self._idle.append(db)
+                        else:
+                            db.close()
+            finally:
+                if self._slots is not None:
+                    self._slots.release()
 
     @contextmanager
     def transaction(self, *, initialize=False):
@@ -131,7 +180,7 @@ class PostgresBackend:
         except ImportError:
             raise RuntimeError("install optional postgres dependencies") from None
         try:
-            with psycopg.connect(self._dsn,connect_timeout=5,row_factory=dict_row) as db:
+            with self._connection(lambda:psycopg.connect(self._dsn,connect_timeout=5,row_factory=dict_row)) as db, db.transaction():
                 # READ COMMITTED is required: after waiting on the lock, the
                 # next statement must see the previous transaction's changes.
                 db.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -149,7 +198,8 @@ class PostgresBackend:
                 # Never use the caller's default search_path or public schema.
                 db.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(self.schema)))
                 yield _PostgresTransaction(db,self.schema)
-                # Connection context commits on success and rolls back on error.
+                # Transaction context commits on success and rolls back on error.
+                # Any exception discards the connection; never retry a commit.
         except psycopg.Error as exc:
             # A SQLSTATE is safe and useful for debugging without SQL/DSN text.
             state=exc.sqlstate

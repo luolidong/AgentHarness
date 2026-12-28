@@ -18,7 +18,7 @@ from harness_core.contracts import ApprovalRequest, encode
 from harness_core.runtime import HarnessRuntime
 from harness_core.store import RelationalTaskStore
 from harness_core.storage import SQLiteBackend
-from harness_core import fencing
+from harness_core import fencing, checkpoints
 
 ROLES = {"requester", "worker", "reviewer", "auditor"}
 
@@ -52,21 +52,21 @@ class _ManagedStore(RelationalTaskStore):
                     raise ValueError("bootstrap managed storage first")
                 if tables:
                     raise ValueError("use a new database/schema; legacy storage cannot be silently converted")
-                db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=2))")
-                db.execute("INSERT INTO control_mode VALUES(2)")
+                db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=3))")
+                db.execute("INSERT INTO control_mode VALUES(3)")
             else:
                 version = db.execute("SELECT version FROM control_mode").fetchone()
-                if version is None or version["version"] not in (1,2):
+                if version is None or version["version"] not in (1,2,3):
                     raise ValueError("unknown control database version")
-                if version["version"]==1:
+                if version["version"]!=3:
                     if not upgrade:
                         raise ValueError("offline managed storage upgrade required")
                     # Offline additive upgrade. Old binaries must be stopped
-                    # before opening v2; they reject this marker on restart.
-                    db.execute("CREATE TABLE control_mode_v2(version INTEGER PRIMARY KEY CHECK(version=2))")
-                    db.execute("INSERT INTO control_mode_v2 VALUES(2)")
+                    # before opening v3; they reject this marker on restart.
+                    db.execute("CREATE TABLE control_mode_v3(version INTEGER PRIMARY KEY CHECK(version=3))")
+                    db.execute("INSERT INTO control_mode_v3 VALUES(3)")
                     db.execute("DROP TABLE control_mode")
-                    db.execute("ALTER TABLE control_mode_v2 RENAME TO control_mode")
+                    db.execute("ALTER TABLE control_mode_v3 RENAME TO control_mode")
             self._create_schema(db)
 
     @contextmanager
@@ -121,6 +121,7 @@ class ControlPlane:
                 FOREIGN KEY(tenant,reviewer) REFERENCES control_principals(tenant,actor))""")
             db.execute("""CREATE INDEX IF NOT EXISTS control_assignment_tenant ON control_assignments(tenant)""")
             fencing.schema(db)
+            checkpoints.schema(db)
             db.execute("""CREATE TABLE IF NOT EXISTS control_proposals(
                 task_id TEXT NOT NULL REFERENCES control_assignments(task_id), call_id TEXT NOT NULL,
                 tool TEXT NOT NULL, arguments_json TEXT NOT NULL, binding TEXT NOT NULL,

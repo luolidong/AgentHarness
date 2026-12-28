@@ -23,6 +23,9 @@ class GraphDriver:
         self.checkpoint_path = str(checkpoint_path)
         self.model = model
 
+    def _checkpoint(self):
+        return SqliteSaver.from_conn_string(self.checkpoint_path)
+
     @staticmethod
     def _config(task_id: str) -> dict[str, Any]:
         return {"configurable": {"thread_id": task_id}, "recursion_limit": 48}
@@ -52,7 +55,7 @@ class GraphDriver:
         self._claim(task_id, expected)
         try:
             task = self.store.get_task(task_id)
-            with SqliteSaver.from_conn_string(self.checkpoint_path) as saver:
+            with self._checkpoint() as saver:
                 graph = self._graph(task, saver)
                 config = self._config(task_id)
                 state = graph.get_state(config)
@@ -76,7 +79,7 @@ class GraphDriver:
         task = self.store.get_task(task_id)
         if task.status != "waiting_approval":
             raise RuntimeError("task is not awaiting approval")
-        with SqliteSaver.from_conn_string(self.checkpoint_path) as saver:
+        with self._checkpoint() as saver:
             graph = self._graph(task, saver)
             return self._approval(task, graph.get_state(self._config(task_id)))
 
@@ -94,7 +97,7 @@ class GraphDriver:
         self._claim(task_id, "waiting_approval")
         try:
             task = self.store.get_task(task_id)
-            with SqliteSaver.from_conn_string(self.checkpoint_path) as saver:
+            with self._checkpoint() as saver:
                 graph = self._graph(task, saver)
                 config = self._config(task_id)
                 current = self._approval(task, graph.get_state(config))

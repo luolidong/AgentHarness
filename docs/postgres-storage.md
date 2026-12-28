@@ -1,6 +1,6 @@
 # H3b-1：可替换关系型持久化（v0.10.0）
 
-已有 v1 schema 升级到 v0.11.0 前须停止旧 API/Worker、备份并执行 [显式 upgrade](worker-leases.md)。新版支持可选 Structured Agent 自动恢复。
+当前 v0.12.0 的受管 v1/v2 schema 须停旧 API/Worker、备份并 [显式 upgrade 至 v3](distributed-checkpoints.md)。
 
 目的：让通用 Harness API、Worker、控制平面、模型预算、审计与任务队列可选择 SQLite 或 PostgreSQL，业务插件和 Agent adapter 使用原有契约。默认本地 SQLite 保留，无必装第三方依赖；PostgreSQL 是可选后端，而不是另一份 Harness 业务代码。
 
@@ -25,7 +25,7 @@ flowchart TD
 - 连接超时 5 秒、锁等待 10 秒、SQL statement timeout 30 秒、事务空闲超时 60 秒。它们不是 Worker/模型的执行截止时间。不透明的提交失败不自动重放；原 idempotency key 可以查询/重试提交。
 - 同一 schema 只允许同一版本的受信 Harness 代码及兼容配置访问，禁止外部应用绕过锁直接写表。数据库角色能读取该 schema 的完整数据，不是强租户隔离。跨主机要同步系统时钟，token 到期依据应用时间。
 
-这是生产基础设施第一步，不是吞吐量优先的分布式队列：全 schema 锁保守且有争用，当前每事务建立连接，没有连接池、行级并发；v0.11.0 对 Structured Agent 提供可选 lease/fencing。未启用租约的 Worker claim 依然持久，只有确认原 Worker 已终止才允许 Host 恢复。已保留但未结算的模型调用不把账本清零。
+这是生产基础设施第一步，不是吞吐量优先的分布式队列：全 schema 锁保守且有争用，默认每事务建立连接，v0.12.0 提供可选有界连接池；尚无行级并发。Structured Agent 和新 relational graph adapter 提供 lease/fencing。未启用租约的 Worker claim 依然持久，只有确认原 Worker 已终止才允许 Host 恢复。已保留但未结算的模型调用不把账本清零。
 
 ## 2. 本机 SQLite 方式（原有用户无需迁移）
 
@@ -62,7 +62,7 @@ python -m examples.service_client --data-dir .qh/pg-service --plugin support --d
 python -m examples.service_client --data-dir .qh/pg-service --plugin quant --decision reject
 ```
 
-首次 bootstrap 创建专用 schema 和受管数据表、四个短期角色 token；拒绝覆盖已有本地数据目录。后续 serve/worker 不会创建未知 schema，也不会静默转换旧库。可在不同机器上运行 Python API 和 Structured Agent Worker，但必须连接同一数据库/schema、使用兼容的插件/配置和凭证。HTTP 本身仍仅为本机参考入口；不要直接暴露公网。Deep Agents 默认 graph checkpoint 仍是单机 SQLite 文件，需要同一可信 checkpoint 文件才能恢复；跨主机 graph checkpoint 尚未实现。
+首次 bootstrap 创建专用 schema 和受管数据表、四个短期角色 token；拒绝覆盖已有本地数据目录。后续 serve/worker 不会创建未知 schema，也不会静默转换旧库。可在不同机器上运行 Python API 和 Structured Agent Worker，但必须连接同一数据库/schema、使用兼容的插件/配置和凭证。HTTP 本身仍仅为本机参考入口；不要直接暴露公网。Deep Agents 默认 graph checkpoint 仍是单机 SQLite 文件，需要同一可信 checkpoint 文件才能恢复；v0.12.0 可选择新的 [relational graph adapter](distributed-checkpoints.md) 共享数据库 checkpoint。
 
 自定义部署清单同样支持上述参数，再加 `--config examples/deployment.support.json`（所有进程均使用同一清单）。库中 token 仅存摘要。自定义角色 worker 文件名为 `tenant.actor.token`，API 提交使用该清单声明的 profile。
 
@@ -85,4 +85,4 @@ python -m harness_service revoke --postgres-dsn-file .qh/postgres.dsn --postgres
 - 独立 CLI/API/多个 Worker 进程重启测试；真实 Deep Agents 使用 PostgreSQL 执行账本与本地 graph checkpoint。
 - SQLite 与原量化案例全量回归。
 
-依赖说明：可选 `psycopg[binary]==3.2.10`（psycopg 与 psycopg-binary LGPLv3，包含平台二进制依赖的许可需在实际发行镜像中保留），用于 PostgreSQL 连接和参数绑定。默认 SQLite 无新增依赖。当前 Docker Compose 仍为 SQLite 离线参考镜像；PG 模式通过上述 Python CLI 部署，构建自用镜像时选装 postgres 依赖。PG 服务镜像仅在 CI 使用。正式生产仍需连接池、迁移管理、lease/fencing、独立 checkpoint 后端、容量测试、SSO/密钥服务以及灾备演练。
+依赖说明：可选 `psycopg[binary]==3.2.10`（psycopg 与 psycopg-binary LGPLv3，包含平台二进制依赖的许可需在实际发行镜像中保留），用于 PostgreSQL 连接和参数绑定。默认 SQLite 无新增依赖。当前 Docker Compose 仍为 SQLite 离线参考镜像；PG 模式通过上述 Python CLI 部署，构建自用镜像时选装 postgres 依赖。PG 服务镜像仅在 CI 使用。正式生产仍需完善迁移管理、细粒度并发、容量测试、SSO/密钥服务以及灾备演练。

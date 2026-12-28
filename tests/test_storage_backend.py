@@ -37,6 +37,9 @@ class StorageContractTest(unittest.TestCase):
         backend=PostgresBackend(secret,schema="test_harness")
         self.assertNotIn("secret-placeholder",repr(backend))
         self.assertNotIn("secret-placeholder",backend.path)
+        for size in (-1,33,True):
+            with self.assertRaises(ValueError):
+                PostgresBackend(secret,pool_size=size)
         for schema in ("public","pg_catalog","a;DROP TABLE x","", "A"*70):
             with self.assertRaises(ValueError):
                 PostgresBackend(secret,schema=schema)
@@ -52,6 +55,36 @@ class PostgreSQLContractTest(unittest.TestCase):
         self.backend=PostgresBackend(self.dsn,schema=self.schema)
         self.plane,self.queue,self.catalog=open_demo(backend=self.backend,initialize=True)
         self.tokens=issue_demo_identities(self.plane)
+
+    def test_bounded_pooled_transactions_reuse_connections_and_discard_failures(self):
+        from harness_core.storage import PostgresBackend, StorageUnavailable
+        backend=PostgresBackend(self.dsn,schema=self.schema,pool_size=2)
+        self.addCleanup(backend.close)
+        def pid(db):
+            return db.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+        with backend.transaction() as db:
+            first=pid(db)
+        with backend.transaction() as db:
+            self.assertEqual(pid(db),first)
+            db.execute("SET LOCAL statement_timeout = '123ms'")
+        with backend.transaction() as db:
+            self.assertEqual(db.execute("SHOW statement_timeout").fetchone()["statement_timeout"],"30s")
+        with self.assertRaisesRegex(RuntimeError,"abort"):
+            with backend.transaction() as db:
+                db.execute("INSERT INTO control_tenants VALUES('pool_rollback',1,1)")
+                raise RuntimeError("abort")
+        with backend.transaction() as db:
+            self.assertNotEqual(pid(db),first)
+            self.assertIsNone(db.execute("SELECT 1 FROM control_tenants WHERE tenant='pool_rollback'").fetchone())
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            def read(_):
+                with backend.transaction() as db:
+                    return pid(db)
+            self.assertLessEqual(len(set(pool.map(read,range(12)))),2)
+        backend.close()
+        with self.assertRaises(StorageUnavailable):
+            with backend.transaction():
+                pass
 
     def cleanup_schema(self):
         import psycopg

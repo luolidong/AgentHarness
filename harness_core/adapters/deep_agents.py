@@ -205,3 +205,38 @@ class BudgetedDeepHarnessAgent(ManagedDeepHarnessAgent):
                 return gateway.call(task.id, envelope, invoke)
 
         return [NoImplicitSummarization(), AccountModelCall()]
+
+
+class RelationalDeepHarnessAgent(BudgetedDeepHarnessAgent):
+    """Opt-in graph execution with checkpoint writes protected by the worker fence."""
+    def __init__(self,runtime,model,policy):
+        from harness_core.control import ManagedRuntime
+        from harness_core.execution import ExecutionLedger, ModelGateway, RunPolicy
+        from harness_core.checkpoints import RELATIONAL_GRAPH_ADAPTER
+        if not isinstance(runtime,ManagedRuntime) or runtime._fence is None:
+            raise ValueError("fenced managed runtime required")
+        if not isinstance(policy,RunPolicy) or policy.adapter!=RELATIONAL_GRAPH_ADAPTER:
+            raise ValueError("relational graph run policy required")
+        if model is None:
+            raise ValueError("the host must explicitly choose a model")
+        self.store,self.model,self.policy=runtime,model,policy
+        self.ledger=ExecutionLedger(runtime)
+        self.gateway=ModelGateway(self.ledger,policy)
+
+    def _checkpoint(self):
+        from contextlib import nullcontext
+        from harness_core.adapters.checkpoint import RelationalCheckpointSaver
+        return nullcontext(RelationalCheckpointSaver(self.store))
+
+    def _approval(self,task,state):
+        request=super()._approval(task,state)
+        # A tool outcome committed without graph progress makes the old
+        # interrupt ambiguous. Never re-approve/re-execute it automatically.
+        def verify(db,p,current,a):
+            self.store._plane._participants(db,a,current)
+            row=db.execute("SELECT outcome FROM harness_calls WHERE task_id=? AND call_id=?",
+                           (task.id,request.call_id)).fetchone()
+            if row is not None and row["outcome"] is not None:
+                raise RuntimeError("checkpoint interrupt already has a durable tool outcome")
+            return request
+        return self.store._task_op("verify_checkpoint_interrupt",task.id,"worker",verify)

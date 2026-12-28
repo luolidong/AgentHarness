@@ -55,6 +55,9 @@ jobs:
           python -m unittest discover -s tests -v
       - name: Approval and rejection smoke tests
         run: |
+          python -m examples.relational_graph_demo --plugin support --decision approve
+          python -m examples.relational_graph_demo --plugin quant --decision approve
+          python -m examples.relational_graph_demo --plugin support --decision reject
           python -m examples.execution_demo --adapter deep-agents --plugin support --decision approve
           python -m examples.execution_demo --adapter deep-agents --plugin quant --decision approve
           python -m examples.execution_demo --adapter deep-agents --plugin support --decision reject

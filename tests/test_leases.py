@@ -290,9 +290,29 @@ while True: time.sleep(1)
         q=RelationalTaskQueue(plane,[self.profile])
         self.assertIsNone(q.get(self.tokens["requester"],legacy["id"])["lease"])
         with plane._store._tx() as db:
-            self.assertEqual(db.execute("SELECT version FROM control_mode").fetchone()["version"],2)
+            self.assertEqual(db.execute("SELECT version FROM control_mode").fetchone()["version"],3)
         claim=q.claim(self.tokens["worker"])
         self.assertIsNone(claim.fence)
+
+    def test_v2_offline_upgrade_preserves_existing_fence_and_budget(self):
+        tid=self.task()["id"]
+        first=self.queue.claim(self.tokens["worker"])
+        runtime=self.queue.session(self.tokens["worker"],first)
+        runtime.claim(tid,"created",execution_policy=self.policy)
+        ExecutionLedger(runtime).reserve(tid,self.policy,{"request":"prior version"})
+        with self.plane._store._tx() as db:
+            db.execute("DROP TABLE graph_writes")
+            db.execute("DROP TABLE graph_checkpoints")
+            db.execute("DROP TABLE control_mode")
+            db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=2))")
+            db.execute("INSERT INTO control_mode VALUES(2)")
+        with self.assertRaisesRegex(ValueError,"offline"):
+            self.open_plane()
+        q=RelationalTaskQueue(self.open_plane(upgrade=True),[self.profile])
+        self.assertEqual(q.get(self.tokens["requester"],tid)["lease"]["generation"],1)
+        self.assertEqual(q.execution(self.tokens["requester"],tid)["usage"]["model_calls"],1)
+        self.expire(tid)
+        self.assertEqual(q.claim(self.tokens["worker"]).fence.generation,2)
 
     def test_graph_policy_cannot_enable_automatic_recovery(self):
         from harness_core.fencing import LeasePolicy

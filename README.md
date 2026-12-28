@@ -2,7 +2,7 @@
 
 **以通用企业级 Agent Harness 为产品，以量化研究为参考业务插件。** 框架不依赖量化领域；业务、模型与持久化实现通过明确的边界组合，不在 Runtime 内编写业务分支。
 
-当前版本：`0.11.0`（H3b-2 Worker 租约、fencing 与有界自动恢复）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
+当前版本：`0.12.0`（H3b-3 跨节点 Graph checkpoint、fencing 与 PostgreSQL 有界连接池）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
 
 ## 通用能力
 
@@ -13,6 +13,18 @@
 - 业务上下文及结果摘要由插件显式定义，完整结果保留在 Host 侧；默认摘要为空。
 - 量化研究插件与离线工单分析插件共用同一 Runtime、存储和图。
 - H1 受管模式：持久化身份/租户、四类角色、版本和工具级授权、任务分配、独立审批、凭证过期/撤销、租户任务限额、身份审计。
+
+## H3b-3：跨节点 Graph checkpoint
+
+新增 `deep-agents-relational` 可选适配器，使用共享 SQLite/PostgreSQL 保存真实 Deep Agents 图和 pending writes，所有 checkpoint I/O 与权限、任务、租约代次同事务校验。独立 Worker 可在安全边界内从持久审批中断或图状态接管；不确定的工具结果阻断，不自动重复执行。原 `deep-agents` 本地 checkpoint 不变。
+
+```bash
+python -m pip install -r requirements-agent.lock
+python -m examples.relational_graph_demo --plugin support --decision approve
+python -m examples.relational_graph_demo --plugin quant --decision approve
+```
+
+PostgreSQL 可选 `--postgres-pool-size 4`（默认 0），旧 v1/v2 受管库须离线升级至 schema v3。详见 [跨节点 graph checkpoint、连接池与升级指南](docs/distributed-checkpoints.md)。
 
 ## H3b-2：Worker 租约与自动恢复
 
@@ -25,13 +37,13 @@ python -m examples.service_client --profile leased --plugin support --decision a
 python -m examples.service_client --profile leased --plugin quant --decision reject
 ```
 
-每个 leased task 固定租约策略，独立 Worker 续租，过期后自动隔离旧执行代次，并由其他 Worker 有界接管；任务级模型预留与审批不被清零或绕过。仅 Structured Agent 启用自动接管，Deep Agents 图继续采用确认旧 Worker 停止的恢复方式。详见 [租约、fencing、升级与运维指南](docs/worker-leases.md)。
+每个 leased task 固定租约策略，独立 Worker 续租，过期后自动隔离旧执行代次，并由其他 Worker 有界接管；任务级模型预留与审批不被清零或绕过。Structured Agent 和新增 `deep-agents-relational` 支持自动接管；原本地 Deep Agents 图仍需确认旧 Worker 停止。详见 [租约、fencing、升级与运维指南](docs/worker-leases.md)。
 
 ## H3b-1：SQLite / PostgreSQL 可替换持久化
 
 受管任务、身份、独立审批、模型预算、工具日志和任务队列共享同一关系型事务。保留原 SQLite 数据和默认启动方式；新部署可安装 `python -m pip install '.[postgres]'`，通过 `--postgres-dsn-file` 及 `--postgres-schema` 选择 PostgreSQL。DSN 不进入任务配置或日志；业务插件/Agent 适配器无需修改。
 
-详见 [PostgreSQL 持久化部署及安全边界](docs/postgres-storage.md)。当前 PostgreSQL 使用专用 schema 上的事务级锁保证行为一致，已实现 Structured Agent 执行 fencing，仍需完善连接池与跨主机图 checkpoint。
+详见 [PostgreSQL 持久化部署及安全边界](docs/postgres-storage.md)。当前 PostgreSQL 使用专用 schema 上的事务级锁保证行为一致，已实现可选 fenced 图 checkpoint 与有界连接池，仍需细粒度并发与容量验收。
 
 ## 快速开始：H3a 通用 Harness 服务
 

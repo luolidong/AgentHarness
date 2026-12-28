@@ -4,7 +4,7 @@
 
 ## 1. 启用与升级
 
-**已有 v0.10.0 或更早受管数据库（control schema v1）**：先停止所有旧版本 API 和 Worker，确认无旧进程仍在运行，备份数据库，再显式升级。新版本拒绝在未升级的 v1 数据库上直接 serve/worker；旧版本重新打开 v2 会拒绝。不可滚动混跑 v1/v2（二进制已经在运行的旧进程不会自动感知 schema 版本更新）。
+**历史 v0.11.0 发布说明**（当前版本请遵守 [v1/v2 到 v3 升级指南](distributed-checkpoints.md)）。已有 v0.10.0 或更早受管数据库（control schema v1）：先停止所有旧版本 API 和 Worker，确认无旧进程仍在运行，备份数据库，再显式升级。新版本拒绝在未升级的 v1 数据库上直接 serve/worker；旧版本重新打开 v2 会拒绝。不可滚动混跑 v1/v2（二进制已经在运行的旧进程不会自动感知 schema 版本更新）。
 
 SQLite：
 
@@ -74,7 +74,7 @@ flowchart TD
 
 当前只允许受信 Host 注册的只读、有限、确定性工具。未实现不可信代码 sandbox，也不保证外部模型网络请求绝对只调用一次：旧 Worker 在租约到期前已持久预留的请求可能仍在网络中或晚返回，费用仍可能发生，但过期的 session 无权结算或使用该响应，预留保留。禁止将此机制用于真实交易、外部副作用、未经授权的外部系统写入。此类工具需独立的幂等/outbox、外部 fencing 和对账协议。
 
-Deep Agents / LangGraph checkpoint 尚为本地 SQLite 文件，无法证明旧节点对共享 checkpoint 的写操作受同一 fence 约束，故拒绝在该 adapter 上启用 lease。跨节点 graph checkpoint、数据库连接池、细粒度行锁及高吞吐调优、独立节点健康注册、SSO/密钥服务与外部可观测平台是后续里程碑。当前不是 HA 数据库或多地域容灾实现。
+原 Deep Agents / LangGraph checkpoint 仍为本地 SQLite 文件，拒绝在该 adapter 上启用 lease。v0.12.0 新增 [独立 relational graph adapter 与连接池](distributed-checkpoints.md)。细粒度行锁及高吞吐调优、独立节点健康注册、SSO/密钥服务与外部可观测平台是后续里程碑。当前不是 HA 数据库或多地域容灾实现。
 
 ## 5. 验收
 

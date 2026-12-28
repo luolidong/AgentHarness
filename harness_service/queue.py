@@ -39,8 +39,10 @@ class ServiceProfile:
             _id(tenant)
         object.__setattr__(self, "tenants", tenants)
         if self.lease is not None and (not isinstance(self.lease,fencing.LeasePolicy)
-                                      or self.policy.adapter!="structured"):
-            raise ValueError("automatic recovery is supported only for the Structured Agent")
+                                      or self.policy.adapter not in {"structured","deep-agents-relational"}):
+            raise ValueError("automatic recovery requires a verified fenced adapter")
+        if self.policy.adapter=="deep-agents-relational" and self.lease is None:
+            raise ValueError("relational graph adapter requires a lease")
 
 
 @dataclass(frozen=True)
@@ -252,7 +254,7 @@ class RelationalTaskQueue:
             lease=fencing.row(db,task.id)
             if lease["claim_id"]!=job["claim_id"]:
                 raise RuntimeError("queue and execution fence disagree")
-            if self._policy(db,task).adapter!="structured":
+            if self._policy(db,task).adapter not in {"structured","deep-agents-relational"}:
                 raise RuntimeError("automatic recovery adapter not supported")
             # Invalidate the previous execution fence *before* any state change.
             # This happens under the same lock and commits atomically.

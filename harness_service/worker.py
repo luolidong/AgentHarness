@@ -56,8 +56,13 @@ class Worker:
             adapter=self.catalog.build(runtime,job.policy,job.task_id)
             if job.fence is not None:
                 from harness_core.adapters.structured import StructuredAgent
-                if type(adapter) is not StructuredAgent:
-                    raise ValueError("leased execution requires the verified Structured Agent adapter")
+                if job.policy.adapter=="deep-agents-relational":
+                    from harness_core.adapters.deep_agents import RelationalDeepHarnessAgent
+                    expected=RelationalDeepHarnessAgent
+                else:
+                    expected=StructuredAgent
+                if type(adapter) is not expected:
+                    raise ValueError("leased execution requires the verified fenced adapter")
             if job.action=="start":
                 task=adapter.start(job.task_id)
             elif job.action=="retry":
