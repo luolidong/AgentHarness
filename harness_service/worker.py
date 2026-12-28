@@ -1,5 +1,6 @@
 """Trusted worker loop, agnostic of business and Agent SDK."""
 import time
+from threading import Event, Thread
 
 from harness_service.queue import QueueRepository
 
@@ -35,9 +36,28 @@ class Worker:
         job=self.queue.claim(self._token)
         if job is None:
             return False
-        runtime=self.queue.session(self._token)
+        runtime=self.queue.session(self._token,job)
+        stop_heartbeat=Event()
+        lost_lease=Event()
+        heartbeat=None
+        if job.fence is not None:
+            def maintain():
+                while not stop_heartbeat.wait(job.lease_seconds/3):
+                    try:
+                        self.queue.heartbeat(self._token,job)
+                    except Exception:
+                        # Never resurrect an expired claim. Fail closed and
+                        # leave the database lease for authorized recovery.
+                        lost_lease.set()
+                        return
+            heartbeat=Thread(target=maintain,name="harness-lease-heartbeat",daemon=True)
+            heartbeat.start()
         try:
             adapter=self.catalog.build(runtime,job.policy,job.task_id)
+            if job.fence is not None:
+                from harness_core.adapters.structured import StructuredAgent
+                if type(adapter) is not StructuredAgent:
+                    raise ValueError("leased execution requires the verified Structured Agent adapter")
             if job.action=="start":
                 task=adapter.start(job.task_id)
             elif job.action=="retry":
@@ -49,15 +69,22 @@ class Worker:
                 task=runtime.get_task(job.task_id)
             else:
                 raise ValueError("unsupported queue action")
-            pending=adapter.pending(job.task_id) if task.status=="waiting_approval" else None
-            self.queue.settle(self._token,job,pending=pending)
+            if not lost_lease.is_set():
+                pending=adapter.pending(job.task_id) if task.status=="waiting_approval" else None
+                self.queue.settle(self._token,job,pending=pending)
         except Exception:
             # Don't surface model/provider exception strings or raw credentials.
-            # Running/inaccessible jobs keep their claim for explicit recovery.
-            try:
-                self.queue.settle(self._token,job,error=True)
-            except (PermissionError,RuntimeError,ValueError):
-                pass
+            # Running jobs retain their claim until fenced expiry or Host recovery.
+            if not lost_lease.is_set():
+                try:
+                    self.queue.settle(self._token,job,error=True)
+                except (PermissionError,RuntimeError,ValueError):
+                    pass
+        finally:
+            stop_heartbeat.set()
+            if heartbeat is not None:
+                # A late heartbeat cannot renew a released/expired claim.
+                heartbeat.join(timeout=1)
         return True
 
     def serve(self, *, poll_seconds=0.5, stop=None):

@@ -22,6 +22,22 @@
       "tenants": [
         "other-org"
       ]
+    },
+    {
+      "name": "tickets-leased",
+      "policy": {
+        "route": "offline-demo-v1",
+        "adapter": "structured"
+      },
+      "worker": "executor",
+      "reviewer": "approver",
+      "tenants": [
+        "other-org"
+      ],
+      "lease": {
+        "seconds": 30,
+        "max_recoveries": 2
+      }
     }
   ],
   "tenants": [

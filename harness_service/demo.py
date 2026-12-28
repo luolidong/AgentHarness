@@ -6,6 +6,7 @@ profiles, identities, and business plugins instead of this composition root.
 """
 from harness_core import ControlPlane, PluginRegistry
 from harness_core.execution import RunPolicy
+from harness_core.fencing import LeasePolicy
 from harness_service.offline import ROUTE, offline_adapter
 from harness_plugins.quant import quant_plugin
 from harness_plugins.support import support_plugin
@@ -22,11 +23,13 @@ def registry():
     return result
 
 
-def open_demo(db=None, *, backend=None, initialize=None):
-    plane=ControlPlane(registry(),db,backend=backend,initialize=initialize)
+def open_demo(db=None, *, backend=None, initialize=None, upgrade=False):
+    plane=ControlPlane(registry(),db,backend=backend,initialize=initialize,upgrade=upgrade)
     profile=ServiceProfile("demo",RunPolicy(route=ROUTE,adapter="structured"),
                            "worker","reviewer",(TENANT,))
-    queue=RelationalTaskQueue(plane,[profile])
+    leased=ServiceProfile("leased",profile.policy,profile.worker,profile.reviewer,profile.tenants,
+                          lease=LeasePolicy())
+    queue=RelationalTaskQueue(plane,[profile,leased])
     catalog=AdapterCatalog()
     catalog.register(ROUTE,"structured",offline_adapter)
     return plane,queue,catalog

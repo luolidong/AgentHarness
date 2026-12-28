@@ -51,10 +51,12 @@ def main(argv=None):
     recover.add_argument("--tenant",required=True)
     recover.add_argument("--task-id",required=True)
     recover.add_argument("--confirmed-stopped",action="store_true",required=True)
+    upgrade=subs.add_parser("upgrade",help="Host: offline upgrade after stopping all old API/Worker processes")
+    upgrade.add_argument("--confirmed-stopped",action="store_true",required=True)
     revoke=subs.add_parser("revoke",help="Host: revoke a principal")
     revoke.add_argument("--tenant",required=True)
     revoke.add_argument("--actor",required=True)
-    for command in (init,serve,worker,recover,revoke):
+    for command in (init,serve,worker,recover,revoke,upgrade):
         storage=command.add_mutually_exclusive_group(required=command is not init)
         if command is not init:
             storage.add_argument("--db",type=Path,help="Existing local SQLite database")
@@ -83,11 +85,13 @@ def main(argv=None):
         if backend is None and not args.db.is_file():
             raise ValueError("bootstrap deployment first")
         if deployment:
-            plane,queue,catalog=deployment.open(args.db,backend=backend,initialize=False)
+            plane,queue,catalog=deployment.open(args.db,backend=backend,initialize=False,upgrade=args.command=="upgrade")
         else:
             from harness_service.demo import open_demo
-            plane,queue,catalog=open_demo(args.db,backend=backend,initialize=False)
-        if args.command=="serve":
+            plane,queue,catalog=open_demo(args.db,backend=backend,initialize=False,upgrade=args.command=="upgrade")
+        if args.command=="upgrade":
+            print(json.dumps({"status":"upgraded","storage_version":2}))
+        elif args.command=="serve":
             with make_server(queue,args.host,args.port) as server:
                 print(json.dumps({"status":"listening","port":server.server_port}),flush=True)
                 server.serve_forever()
@@ -109,7 +113,13 @@ def main(argv=None):
             print(json.dumps({"status":"revoked"}))
     except KeyboardInterrupt:
         return 0
-    except (OSError,PermissionError,ValueError,RuntimeError,TypeError,ImportError,AttributeError,StorageUnavailable):
+    except ValueError as exc:
+        if str(exc)=="offline managed storage upgrade required":
+            print("Storage v1 requires offline upgrade; stop old processes, back up and use upgrade --confirmed-stopped.",file=sys.stderr)
+        else:
+            print("Service command failed; verify deployment, credential and task state.",file=sys.stderr)
+        return 1
+    except (OSError,PermissionError,RuntimeError,TypeError,ImportError,AttributeError,StorageUnavailable):
         # No traceback with credentials, arguments, or provider exception text.
         print("Service command failed; verify deployment, credential and task state.",file=sys.stderr)
         return 1

@@ -1,8 +1,8 @@
 """Durable relational queue, sharing the control-plane transaction.
 
-Claims are exclusive and persistent, not expiring leases. Recovery requires
-trusted host confirmation that the previous worker has stopped. Worker
-credentials and Python APIs remain trusted; only the scoped HTTP API is exposed.
+Legacy claims require confirmed stopped-worker recovery. Opt-in Structured
+Agent tasks use persistent, expiring execution fences and bounded recovery.
+Worker credentials and Python APIs remain trusted.
 """
 from dataclasses import dataclass, asdict
 import json
@@ -13,6 +13,7 @@ from uuid import uuid4
 from harness_core.contracts import ApprovalRequest, encode, fingerprint
 from harness_core.control import _id, _bounded_int
 from harness_core.execution import ExecutionLedger, RunPolicy, _schema
+from harness_core import fencing
 
 STATES = ("ready", "claimed", "parked", "blocked", "done")
 
@@ -24,6 +25,7 @@ class ServiceProfile:
     worker: str
     reviewer: str
     tenants: tuple[str, ...]
+    lease: fencing.LeasePolicy | None = None
 
     def __post_init__(self):
         for value in (self.name, self.worker, self.reviewer):
@@ -36,6 +38,9 @@ class ServiceProfile:
         for tenant in tenants:
             _id(tenant)
         object.__setattr__(self, "tenants", tenants)
+        if self.lease is not None and (not isinstance(self.lease,fencing.LeasePolicy)
+                                      or self.policy.adapter!="structured"):
+            raise ValueError("automatic recovery is supported only for the Structured Agent")
 
 
 @dataclass(frozen=True)
@@ -44,14 +49,17 @@ class JobClaim:
     claim_id: str
     action: str
     policy: RunPolicy
+    fence: fencing.LeaseFence | None = None
+    lease_seconds: int | None = None
 
 
 class QueueRepository(Protocol):
     """Worker-facing storage port. Other implementations must preserve atomic
     task/queue transitions and H1/H2 checks; SQLite and PostgreSQL are supported.
     """
-    def session(self, token): ...
+    def session(self, token, claim=None): ...
     def claim(self, token) -> JobClaim | None: ...
+    def heartbeat(self, token, claim: JobClaim): ...
     def reviewed(self, token, claim: JobClaim): ...
     def settle(self, token, claim: JobClaim, *, pending=None, error=False): ...
 
@@ -77,8 +85,10 @@ class RelationalTaskQueue:
                 UNIQUE(tenant,requester,key_hash))""")
             db.execute("CREATE INDEX IF NOT EXISTS service_ready ON service_jobs(tenant,state)")
 
-    def session(self, token):
-        return self.plane.session(token)
+    def session(self, token, claim=None):
+        if claim is not None and not isinstance(claim,JobClaim):
+            raise ValueError("invalid job claim")
+        return self.plane.session(token,fence=claim.fence if claim is not None else None)
 
     @staticmethod
     def _job(db, task_id):
@@ -88,14 +98,17 @@ class RelationalTaskQueue:
         return row
 
     @staticmethod
-    def _view(task, job):
+    def _view(db, task, job):
+        lease=fencing.row(db,task.id)
         return {"id":task.id, "plugin_id":task.plugin_id,"version":task.version,
                 "goal":task.goal,"status":task.status,"answer":task.answer,
                 "calls_used":task.calls_used,"max_calls":task.max_calls,
-                "queue":job["state"],"profile":job["profile"],"reason":job["reason"]}
+                "queue":job["state"],"profile":job["profile"],"reason":job["reason"],
+                "lease":{k:lease[k] for k in ("seconds","generation","expires_ms","recoveries","max_recoveries")}
+                        if lease is not None else None}
 
-    def _task(self, token, task_id, action, role, fn):
-        runtime = self.session(token)
+    def _task(self, token, task_id, action, role, fn, *, claim=None):
+        runtime = self.session(token,claim)
         def op(db, p, task, assignment):
             job = self._job(db, task.id)
             return fn(db, p, task, assignment, job)
@@ -122,7 +135,7 @@ class RelationalTaskQueue:
                 if old["request_hash"] != body_hash:
                     raise ValueError("idempotency conflict")
                 task,_ = self.plane._access(db,p,old["task_id"])
-                return self._view(task,old)
+                return self._view(db,task,old)
             profile = self.profiles.get(spec["profile"])
             if profile is None or p.tenant not in profile.tenants:
                 raise PermissionError("profile unavailable")
@@ -133,13 +146,15 @@ class RelationalTaskQueue:
             db.execute("""INSERT INTO service_jobs(task_id,tenant,requester,key_hash,request_hash,profile,state,action)
                 VALUES(?,?,?,?,?,?,'ready','start')""",
                 (task.id,p.tenant,p.actor,key_hash,body_hash,profile.name))
+            if profile.lease is not None:
+                fencing.enroll(db,task.id,profile.lease)
             self.plane._event(db,p,"service_enqueued","allowed",task.id)
-            return self._view(task,self._job(db,task.id))
+            return self._view(db,task,self._job(db,task.id))
         return runtime._op("service_submit",op)
 
     def get(self, token, task_id):
         return self._task(token,task_id,"service_read",None,
-                          lambda db,p,task,a,job:self._view(task,job))
+                          lambda db,p,task,a,job:self._view(db,task,job))
 
     def list(self, token, *, limit=50):
         _bounded_int(limit,1,100)
@@ -151,7 +166,7 @@ class RelationalTaskQueue:
                     task,_=self.plane._access(db,p,row["task_id"])
                 except PermissionError:
                     continue
-                result.append(self._view(task,self._job(db,task.id)))
+                result.append(self._view(db,task,self._job(db,task.id)))
                 if len(result)>=limit:
                     break
             return result
@@ -180,7 +195,7 @@ class RelationalTaskQueue:
                 raise PermissionError("proposal mismatch")
             runtime.record_decision(req,approve=approve)
             db.execute("UPDATE service_jobs SET state='ready',action='resume',reason=NULL WHERE task_id=?",(task.id,))
-            return self._view(task,self._job(db,task.id))
+            return self._view(db,task,self._job(db,task.id))
         return self._task(token,task_id,"service_review","reviewer",op)
 
     def result(self, token, task_id, call_id):
@@ -209,7 +224,7 @@ class RelationalTaskQueue:
                 raise PermissionError("claimed task cannot be cancelled")
             runtime.cancel_task(task.id)
             db.execute("UPDATE service_jobs SET state='done',reason=NULL,pending_call_id=NULL WHERE task_id=?",(task.id,))
-            return self._view(runtime.get_task(task.id),self._job(db,task.id))
+            return self._view(db,runtime.get_task(task.id),self._job(db,task.id))
         return self._task(token,task_id,"service_cancel","requester",op)
 
     def retry(self, token, task_id):
@@ -218,16 +233,58 @@ class RelationalTaskQueue:
                 raise RuntimeError("task is not retryable")
             action={"created":"start","failed":"retry","waiting_approval":"inspect"}[task.status]
             db.execute("UPDATE service_jobs SET state='ready',action=?,reason=NULL,pending_call_id=NULL WHERE task_id=?",(action,task.id))
-            return self._view(task,self._job(db,task.id))
+            return self._view(db,task,self._job(db,task.id))
         return self._task(token,task_id,"service_retry","requester",op)
 
     @staticmethod
     def _policy(db,task):
         return RunPolicy(**json.loads(ExecutionLedger._row(db,task.id)["policy"]))
 
+    def _recover_expired(self,db,p):
+        # Bounded sweep, restricted to this authenticated worker's assignments.
+        # The shared write lock prevents concurrent state mutations and takeovers.
+        rows=db.execute(f"""SELECT j.* FROM service_jobs j JOIN control_fences f ON j.task_id=f.task_id
+            JOIN control_assignments a ON j.task_id=a.task_id
+            WHERE j.state='claimed' AND a.tenant=? AND a.worker=? AND f.expires_ms<=?
+            ORDER BY j.{db.order_column} LIMIT 100""",(p.tenant,p.actor,db.clock_ms())).fetchall()
+        for job in rows:
+            task=self.plane._runtime.get_task(job["task_id"])
+            lease=fencing.row(db,task.id)
+            if lease["claim_id"]!=job["claim_id"]:
+                raise RuntimeError("queue and execution fence disagree")
+            if self._policy(db,task).adapter!="structured":
+                raise RuntimeError("automatic recovery adapter not supported")
+            # Invalidate the previous execution fence *before* any state change.
+            # This happens under the same lock and commits atomically.
+            fencing.release(db,task.id,job["claim_id"])
+            if task.status=="running":
+                self.plane._runtime.finish(task.id,"failed")
+                task=self.plane._runtime.get_task(task.id)
+            if task.status in {"succeeded","cancelled"}:
+                state,action,reason="done",job["action"],None
+            elif task.status in {"created","failed","waiting_approval"}:
+                action={"created":"start","failed":"retry","waiting_approval":"inspect"}[task.status]
+                if lease["recoveries"]>=lease["max_recoveries"]:
+                    state,reason="blocked","lease_recovery_limit"
+                else:
+                    try:
+                        _,assignment=self.plane._access(db,p,task.id,"worker")
+                        self.plane._participants(db,assignment,task)
+                    except PermissionError:
+                        state,reason="blocked","authorization"
+                    else:
+                        state,reason="ready","lease_expired"
+                        db.execute("UPDATE control_fences SET recoveries=recoveries+1 WHERE task_id=?",(task.id,))
+            else:
+                state,action,reason="blocked",job["action"],"state_conflict"
+            db.execute("""UPDATE service_jobs SET state=?,action=?,reason=?,claim_id=NULL,claimed_at=NULL,
+                pending_call_id=NULL WHERE task_id=?""",(state,action,reason,task.id))
+            self.plane._event(db,p,"service_lease_expired","allowed",task.id,subject=state)
+
     def claim(self, token):
         def op(db,p):
             self.plane._role(p,"worker")
+            self._recover_expired(db,p)
             rows=db.execute(f"""SELECT j.* FROM service_jobs j JOIN control_assignments a ON j.task_id=a.task_id
                 WHERE j.state='ready' AND a.tenant=? AND a.worker=? ORDER BY j.{db.order_column}""",(p.tenant,p.actor)).fetchall()
             for job in rows:
@@ -242,7 +299,9 @@ class RelationalTaskQueue:
                 if task.status!=expected:
                     db.execute("UPDATE service_jobs SET state='blocked',reason='state_conflict' WHERE task_id=?",(task.id,))
                     continue
-                claim=JobClaim(task.id,str(uuid4()),job["action"],self._policy(db,task))
+                claim_id=str(uuid4())
+                fence,seconds=fencing.acquire(db,task.id,claim_id)
+                claim=JobClaim(task.id,claim_id,job["action"],self._policy(db,task),fence,seconds)
                 db.execute("""UPDATE service_jobs SET state='claimed',claim_id=?,claimed_at=CAST(CURRENT_TIMESTAMP AS TEXT),
                     reason=NULL WHERE task_id=? AND state='ready'""",(claim.claim_id,task.id))
                 self.plane._event(db,p,"service_claimed","allowed",task.id)
@@ -255,8 +314,17 @@ class RelationalTaskQueue:
         if not isinstance(claim,JobClaim) or job["state"]!="claimed" or job["claim_id"]!=claim.claim_id or job["action"]!=claim.action:
             raise PermissionError("job claim unavailable")
 
+    def heartbeat(self, token, claim):
+        if not isinstance(claim,JobClaim) or claim.fence is None:
+            raise ValueError("heartbeat requires a leased claim")
+        def op(db,p,task,a,job):
+            self._check_claim(job,claim)
+            self.plane._participants(db,a,task)
+            return fencing.renew(db,claim.fence)
+        return self._task(token,claim.task_id,"service_heartbeat","worker",op,claim=claim)
+
     def reviewed(self, token, claim):
-        runtime=self.session(token)
+        runtime=self.session(token,claim)
         def op(db,p,task,a,job):
             self._check_claim(job,claim)
             if job["action"]!="resume" or task.status!="waiting_approval":
@@ -266,18 +334,19 @@ class RelationalTaskQueue:
                 raise PermissionError("review required")
             runtime.check_review(req,approve=bool(row["approved"]))
             return req,bool(row["approved"])
-        return self._task(token,claim.task_id,"service_reviewed","worker",op)
+        return self._task(token,claim.task_id,"service_reviewed","worker",op,claim=claim)
 
     def settle(self, token, claim, *, pending=None, error=False):
-        runtime=self.session(token)
+        runtime=self.session(token,claim)
         def op(db,p,task,a,job):
             self._check_claim(job,claim)
             action=job["action"]
             call_id=None
             reason=None
             if task.status=="running":
-                # Never requeue a running task on timeout or unknown worker failure.
-                raise RuntimeError("host must confirm stopped worker and recover")
+                # Do not release a still-running job during settlement.
+                # Lease expiry is handled only by the scheduler's fenced sweep.
+                raise RuntimeError("running claim requires fenced or confirmed Host recovery")
             if task.status in ("succeeded","cancelled"):
                 state="done"
             elif task.status=="waiting_approval" and not error:
@@ -292,10 +361,11 @@ class RelationalTaskQueue:
             else:
                 state="blocked"
                 reason="worker_error" if error else "task_failed"
+            fencing.release(db,task.id,job["claim_id"])
             db.execute("""UPDATE service_jobs SET state=?,action=?,pending_call_id=?,reason=?,claim_id=NULL,
                 claimed_at=NULL WHERE task_id=?""",(state,action,call_id,reason,task.id))
-            return self._view(task,self._job(db,task.id))
-        return self._task(token,claim.task_id,"service_settle","worker",op)
+            return self._view(db,task,self._job(db,task.id))
+        return self._task(token,claim.task_id,"service_settle","worker",op,claim=claim)
 
     def recover_claim(self, tenant, task_id, *, confirmed_stopped):
         """Trusted deployment operation only: no TTL takeover or public endpoint."""
@@ -319,10 +389,11 @@ class RelationalTaskQueue:
                 state,action,reason="ready","inspect",None
             else:
                 state,action,reason="blocked","retry","recovered"
+            fencing.release(db,task.id,job["claim_id"])
             db.execute("""UPDATE service_jobs SET state=?,action=?,reason=?,claim_id=NULL,claimed_at=NULL,
                 pending_call_id=NULL WHERE task_id=?""",(state,action,reason,task.id))
             self.plane._event(db,self.plane._host(tenant),"service_recovered","allowed",task.id)
-            return self._view(task,self._job(db,task.id))
+            return self._view(db,task,self._job(db,task.id))
 
 
 # Backward-compatible import for existing SQLite deployments.

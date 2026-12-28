@@ -12,6 +12,7 @@ import unittest
 
 
 class ServiceProcessTest(unittest.TestCase):
+    profile="demo"
     def test_support_only_deployment_does_not_import_quant_domain(self):
         script = """
 import sys
@@ -66,7 +67,7 @@ assert not any(m=='quant_harness' or m.startswith('quant_harness.') or m=='harne
                     time.sleep(.05)
                 else:
                     self.fail("API did not start")
-                spec={"profile":"demo","plugin_id":"quant","version":"1.0.0","skill":"research",
+                spec={"profile":self.profile,"plugin_id":"quant","version":"1.0.0","skill":"research",
                       "allowed_tools":["quant_metrics"],"goal":"Calculate synthetic fixture",
                       "context":{"kind":"prices","payload":[100,110]},"max_calls":1}
                 status,task=req("POST","/v1/tasks",requester,spec,"process-1")
@@ -106,6 +107,7 @@ assert not any(m=='quant_harness' or m.startswith('quant_harness.') or m=='harne
 
 @unittest.skipUnless(os.environ.get("HARNESS_TEST_POSTGRES_DSN"),"requires explicit test PostgreSQL DSN")
 class PostgresServiceProcessTest(unittest.TestCase):
+    profile="leased"
     test_bootstrap_http_and_worker_restart=ServiceProcessTest.test_bootstrap_http_and_worker_restart
 
     def storage_flags(self,directory,home):

@@ -12,6 +12,7 @@ import re
 from harness_core import ControlPlane, PluginRegistry
 from harness_core.control import _id, _bounded_int, ROLES
 from harness_core.execution import RunPolicy
+from harness_core.fencing import LeasePolicy
 from harness_service.queue import ServiceProfile, RelationalTaskQueue
 from harness_service.worker import AdapterCatalog
 
@@ -55,8 +56,8 @@ class Deployment:
     tenants: tuple
     principals: tuple
 
-    def open(self, db=None, *, backend=None, initialize=None):
-        plane=ControlPlane(self.registry,db,backend=backend,initialize=initialize)
+    def open(self, db=None, *, backend=None, initialize=None, upgrade=False):
+        plane=ControlPlane(self.registry,db,backend=backend,initialize=initialize,upgrade=upgrade)
         return plane,RelationalTaskQueue(plane,self.profiles),self.catalog
 
     def provision(self,plane):
@@ -129,11 +130,15 @@ def load_deployment(path):
     profiles=[]
     names=set()
     for value in _list(doc["profiles"]):
-        p=_keys(value,{"name","policy","worker","reviewer","tenants"})
+        p=_keys(value,{"name","policy","worker","reviewer","tenants"},{"lease"})
         if not isinstance(p["policy"],dict) or not isinstance(p["tenants"],list):
             raise ValueError("invalid profile")
         policy=RunPolicy(**p["policy"])
-        profile=ServiceProfile(p["name"],policy,p["worker"],p["reviewer"],tuple(p["tenants"]))
+        lease=None
+        if p.get("lease") is not None:
+            value=_keys(p["lease"],{"seconds"},{"max_recoveries"})
+            lease=LeasePolicy(**value)
+        profile=ServiceProfile(p["name"],policy,p["worker"],p["reviewer"],tuple(p["tenants"]),lease=lease)
         if profile.name in names or (policy.route,policy.adapter) not in routes:
             raise ValueError("duplicate profile or unavailable route")
         for tenant in profile.tenants:

@@ -13,6 +13,7 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir",type=Path,default=Path(".qh/service"))
     parser.add_argument("--port",type=int,default=8080)
+    parser.add_argument("--profile",choices=["demo","leased"],default="demo")
     parser.add_argument("--plugin",choices=["support","quant"],default="support")
     parser.add_argument("--decision",choices=["approve","reject"],required=True)
     parser.add_argument("--timeout",type=float,default=30)
@@ -52,7 +53,7 @@ def main(argv=None):
         raise RuntimeError("Service wait timed out")
     wait_for(lambda:request("GET","/healthz"),lambda r:r["status"]=="ok")
     plugin,skill,tool,_,context=fixture(args.plugin)
-    spec=dict(profile="demo",plugin_id=plugin.plugin_id,version=plugin.version,
+    spec=dict(profile=args.profile,plugin_id=plugin.plugin_id,version=plugin.version,
               skill=skill,allowed_tools=[tool],goal="Analyze synthetic fixture",
               context=context,max_calls=1)
     task=request("POST","/v1/tasks","requester",spec,uuid4().hex)

@@ -18,6 +18,7 @@ from harness_core.contracts import ApprovalRequest, encode
 from harness_core.runtime import HarnessRuntime
 from harness_core.store import RelationalTaskStore
 from harness_core.storage import SQLiteBackend
+from harness_core import fencing
 
 ROLES = {"requester", "worker", "reviewer", "auditor"}
 
@@ -40,7 +41,7 @@ def _digest(token):
 
 class _ManagedStore(RelationalTaskStore):
     """Nested operations reuse one transaction and authorization snapshot."""
-    def __init__(self, backend, *, initialize):
+    def __init__(self, backend, *, initialize, upgrade):
         self._local = local()
         self._backend = backend
         self.path = backend.path
@@ -51,12 +52,21 @@ class _ManagedStore(RelationalTaskStore):
                     raise ValueError("bootstrap managed storage first")
                 if tables:
                     raise ValueError("use a new database/schema; legacy storage cannot be silently converted")
-                db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=1))")
-                db.execute("INSERT INTO control_mode VALUES(1)")
+                db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=2))")
+                db.execute("INSERT INTO control_mode VALUES(2)")
             else:
                 version = db.execute("SELECT version FROM control_mode").fetchone()
-                if version is None or version["version"] != 1:
+                if version is None or version["version"] not in (1,2):
                     raise ValueError("unknown control database version")
+                if version["version"]==1:
+                    if not upgrade:
+                        raise ValueError("offline managed storage upgrade required")
+                    # Offline additive upgrade. Old binaries must be stopped
+                    # before opening v2; they reject this marker on restart.
+                    db.execute("CREATE TABLE control_mode_v2(version INTEGER PRIMARY KEY CHECK(version=2))")
+                    db.execute("INSERT INTO control_mode_v2 VALUES(2)")
+                    db.execute("DROP TABLE control_mode")
+                    db.execute("ALTER TABLE control_mode_v2 RENAME TO control_mode")
             self._create_schema(db)
 
     @contextmanager
@@ -83,17 +93,17 @@ class _Principal:
 
 class ControlPlane:
     """Trusted-host provisioning and a factory for scoped authenticated sessions."""
-    def __init__(self, registry, path=None, *, backend=None, initialize=None):
+    def __init__(self, registry, path=None, *, backend=None, initialize=None, upgrade=False):
         if (path is None) == (backend is None):
             raise ValueError("select exactly one storage path or backend")
         if backend is None:
             backend=SQLiteBackend(path)
         if initialize is None:
             initialize=isinstance(backend,SQLiteBackend)  # compatibility with existing local API
-        if type(initialize) is not bool:
-            raise ValueError("initialize must be boolean")
+        if type(initialize) is not bool or type(upgrade) is not bool:
+            raise ValueError("initialize and upgrade must be boolean")
         self._registry = registry
-        self._store = _ManagedStore(backend,initialize=initialize)
+        self._store = _ManagedStore(backend,initialize=initialize,upgrade=upgrade)
         self._runtime = HarnessRuntime(registry, self._store)
         self.path = self._store.path
         with self._store._tx() as db:
@@ -110,6 +120,7 @@ class ControlPlane:
                 FOREIGN KEY(tenant,worker) REFERENCES control_principals(tenant,actor),
                 FOREIGN KEY(tenant,reviewer) REFERENCES control_principals(tenant,actor))""")
             db.execute("""CREATE INDEX IF NOT EXISTS control_assignment_tenant ON control_assignments(tenant)""")
+            fencing.schema(db)
             db.execute("""CREATE TABLE IF NOT EXISTS control_proposals(
                 task_id TEXT NOT NULL REFERENCES control_assignments(task_id), call_id TEXT NOT NULL,
                 tool TEXT NOT NULL, arguments_json TEXT NOT NULL, binding TEXT NOT NULL,
@@ -252,9 +263,11 @@ class ControlPlane:
             raise RuntimeError("tool execution failed")
         return result
 
-    def session(self, token):
-        # Authentication is intentionally repeated inside every operation.
-        return ManagedRuntime(self, token)
+    def session(self, token, *, fence=None):
+        # Authentication and execution fence are checked inside every task operation.
+        if fence is not None and not isinstance(fence,fencing.LeaseFence):
+            raise ValueError("invalid execution fence")
+        return ManagedRuntime(self, token, fence=fence)
 
 
 class _ToolFailure:
@@ -263,9 +276,10 @@ class _ToolFailure:
 
 class ManagedRuntime:
     """Scoped facade; the trusted host must not expose its Python internals."""
-    def __init__(self, plane, token):
+    def __init__(self, plane, token, *, fence=None):
         self._plane = plane
         self._token = token
+        self._fence = fence
         self.path = plane.path
 
     def _op(self, action, fn, task_id=None):
@@ -274,6 +288,10 @@ class ManagedRuntime:
     def _task_op(self, action, task_id, role, fn):
         def operation(db, p):
             task, assignment = self._plane._access(db, p, task_id, role)
+            if p.role=="worker":
+                fencing.require(db,task_id,self._fence)
+            elif self._fence is not None:
+                raise PermissionError("execution fence requires worker identity")
             return fn(db, p, task, assignment)
         return self._op(action, operation, task_id)
 

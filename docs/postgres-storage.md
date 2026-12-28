@@ -1,5 +1,7 @@
 # H3b-1：可替换关系型持久化（v0.10.0）
 
+已有 v1 schema 升级到 v0.11.0 前须停止旧 API/Worker、备份并执行 [显式 upgrade](worker-leases.md)。新版支持可选 Structured Agent 自动恢复。
+
 目的：让通用 Harness API、Worker、控制平面、模型预算、审计与任务队列可选择 SQLite 或 PostgreSQL，业务插件和 Agent adapter 使用原有契约。默认本地 SQLite 保留，无必装第三方依赖；PostgreSQL 是可选后端，而不是另一份 Harness 业务代码。
 
 ## 1. 设计与边界
@@ -23,7 +25,7 @@ flowchart TD
 - 连接超时 5 秒、锁等待 10 秒、SQL statement timeout 30 秒、事务空闲超时 60 秒。它们不是 Worker/模型的执行截止时间。不透明的提交失败不自动重放；原 idempotency key 可以查询/重试提交。
 - 同一 schema 只允许同一版本的受信 Harness 代码及兼容配置访问，禁止外部应用绕过锁直接写表。数据库角色能读取该 schema 的完整数据，不是强租户隔离。跨主机要同步系统时钟，token 到期依据应用时间。
 
-这是生产基础设施第一步，不是吞吐量优先的分布式队列：全 schema 锁保守且有争用，当前每事务建立连接，没有连接池、行级并发、自动接管或 fencing。Worker claim 依然持久，只有确认原 Worker 已终止才允许 Host 恢复。已保留但未结算的模型调用不把账本清零。
+这是生产基础设施第一步，不是吞吐量优先的分布式队列：全 schema 锁保守且有争用，当前每事务建立连接，没有连接池、行级并发；v0.11.0 对 Structured Agent 提供可选 lease/fencing。未启用租约的 Worker claim 依然持久，只有确认原 Worker 已终止才允许 Host 恢复。已保留但未结算的模型调用不把账本清零。
 
 ## 2. 本机 SQLite 方式（原有用户无需迁移）
 

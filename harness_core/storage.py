@@ -22,6 +22,7 @@ class RelationalTransaction(Protocol):
     order_column: str
     def execute(self, statement: str, parameters=()): ...
     def tables(self) -> set[str]: ...
+    def clock_ms(self) -> int: ...
 
 
 class RelationalBackend(Protocol):
@@ -36,6 +37,14 @@ class _SQLiteTransaction:
 
     def __init__(self, connection):
         self._connection = connection
+        self._clock = None
+
+    def clock_ms(self):
+        # Snapshot after acquiring the write lock. Nested task operations
+        # share an authorization snapshot until this transaction commits.
+        if self._clock is None:
+            self._clock=self.execute("SELECT CAST((julianday('now')-2440587.5)*86400000 AS INTEGER) AS ms").fetchone()["ms"]
+        return self._clock
 
     def execute(self, statement, parameters=()):
         return self._connection.execute(statement, parameters)
@@ -76,6 +85,12 @@ class _PostgresTransaction:
     def __init__(self, connection, schema):
         self._connection = connection
         self._schema = schema
+        self._clock = None
+
+    def clock_ms(self):
+        if self._clock is None:
+            self._clock=self.execute("SELECT CAST(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())*1000 AS BIGINT) AS ms").fetchone()["ms"]
+        return self._clock
 
     def execute(self, statement, parameters=()):
         # All callers use internal static SQL and bind values separately.

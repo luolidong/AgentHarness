@@ -82,6 +82,8 @@ def _schema(db):
         reported_input INTEGER, reported_output INTEGER, output_bytes INTEGER,
         reported_cost BIGINT, created_at TEXT NOT NULL DEFAULT (CAST(CURRENT_TIMESTAMP AS TEXT)){db.ordinal})""")
     db.execute("CREATE INDEX IF NOT EXISTS execution_attempt_task ON execution_attempts(task_id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS execution_attempt_fences(
+        attempt_id TEXT PRIMARY KEY REFERENCES execution_attempts(id), generation BIGINT NOT NULL)""")
 
 
 class ExecutionLedger:
@@ -180,6 +182,9 @@ class ExecutionLedger:
             db.execute("""INSERT INTO execution_attempts(id,task_id,request_hash,input_bytes,
                 reserved_input,reserved_output,reserved_cost,status) VALUES(?,?,?,?,?,?,?,'reserved')""",
                 (attempt, task.id, fingerprint(encoded), size, estimated, policy.max_output_tokens, charge))
+            if self.runtime._fence is not None:
+                db.execute("INSERT INTO execution_attempt_fences VALUES(?,?)",
+                           (attempt,self.runtime._fence.generation))
             return attempt, estimated
         return self._task("reserve_model_call", task_id, "worker", op, participants=True)
 
@@ -189,6 +194,11 @@ class ExecutionLedger:
             raise ValueError("invalid model outcome")
         def op(db, task):
             self._pin(db, task, policy)
+            if self.runtime._fence is not None:
+                epoch=db.execute("SELECT generation FROM execution_attempt_fences WHERE attempt_id=?",
+                                 (attempt,)).fetchone()
+                if epoch is None or epoch["generation"]!=self.runtime._fence.generation:
+                    raise PermissionError("model attempt belongs to a different execution epoch")
             cost = policy.cost(input_tokens, output_tokens) if input_tokens is not None and output_tokens is not None else None
             changed = db.execute("""UPDATE execution_attempts SET status=?,latency_ms=?,
                 reported_input=?,reported_output=?,output_bytes=?,reported_cost=?

@@ -85,6 +85,7 @@ jobs:
           docker compose up --build -d
           python -m examples.service_client --plugin support --decision approve --timeout 60
           python -m examples.service_client --plugin quant --decision reject --timeout 60
+          python -m examples.service_client --profile leased --plugin support --decision approve --timeout 60
       - name: Stop reference deployment
         if: always()
         run: docker compose down
