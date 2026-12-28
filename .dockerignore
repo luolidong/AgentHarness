@@ -1,0 +1,16 @@
+**
+!Dockerfile
+!harness_core/
+!harness_core/**
+!harness_plugins/
+!harness_plugins/**
+!quant_harness/
+!quant_harness/**
+!harness_service/
+!harness_service/**
+**/__pycache__
+**/*.pyc
+**/*.token
+**/*.sqlite*
+**/*.db
+**/.env*

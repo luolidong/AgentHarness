@@ -1,0 +1,144 @@
+"""Trusted, versioned deployment manifest.
+
+Only a deployment operator may provide this local file. Python factories
+execute trusted installed code; API clients never select import paths.
+"""
+from dataclasses import dataclass
+from importlib import import_module
+import json
+from pathlib import Path
+import re
+
+from harness_core import ControlPlane, PluginRegistry
+from harness_core.control import _id, _bounded_int, ROLES
+from harness_core.execution import RunPolicy
+from harness_service.queue import ServiceProfile, SQLiteTaskQueue
+from harness_service.worker import AdapterCatalog
+
+
+def _keys(obj, required, optional=frozenset()):
+    if not isinstance(obj, dict) or not required <= set(obj) <= required | optional:
+        raise ValueError("invalid deployment fields")
+    return obj
+
+
+def _pairs(pairs):
+    result = {}
+    for key,value in pairs:
+        if key in result:
+            raise ValueError("duplicate deployment key")
+        result[key]=value
+    return result
+
+
+def _factory(ref):
+    if not isinstance(ref,str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*",ref):
+        raise ValueError("factory requires installed module:callable")
+    module,name=ref.split(":")
+    value=getattr(import_module(module),name)
+    if not callable(value):
+        raise ValueError("factory is not callable")
+    return value
+
+
+def _list(value, limit=100):
+    if not isinstance(value,list) or not 1 <= len(value) <= limit:
+        raise ValueError("invalid deployment collection")
+    return value
+
+
+@dataclass(frozen=True)
+class Deployment:
+    registry: PluginRegistry
+    catalog: AdapterCatalog
+    profiles: tuple
+    tenants: tuple
+    principals: tuple
+
+    def open(self, db):
+        plane=ControlPlane(self.registry,db)
+        return plane,SQLiteTaskQueue(plane,self.profiles),self.catalog
+
+    def provision(self,plane):
+        tokens={}
+        # Bootstrap atomically; publishing raw tokens is a separate trusted
+        # host operation and they never enter the config or database.
+        with plane._store._tx():
+            for tenant in self.tenants:
+                plane.provision_tenant(**tenant)
+            for principal in self.principals:
+                token=plane.issue_principal(**principal)
+                tokens[principal["tenant"]+"."+principal["actor"]]=token
+        return tokens
+
+
+def load_deployment(path):
+    with Path(path).open("rb") as f:
+        raw=f.read(262145)
+    if len(raw)>262144:
+        raise ValueError("deployment exceeds size limit")
+    def invalid_constant(_):
+        raise ValueError("nonfinite deployment value")
+    doc=json.loads(raw.decode("utf-8"),object_pairs_hook=_pairs,parse_constant=invalid_constant)
+    _keys(doc,{"version","plugins","routes","profiles","tenants","principals"})
+    if type(doc["version"]) is not int or doc["version"]!=1:
+        raise ValueError("unsupported deployment version")
+    registry=PluginRegistry()
+    for ref in _list(doc["plugins"]):
+        registry.register(_factory(ref)())
+    catalog=AdapterCatalog()
+    routes=set()
+    for value in _list(doc["routes"]):
+        r=_keys(value,{"route","adapter","factory"})
+        # Validate names with the same policy contract as actual tasks.
+        policy=RunPolicy(route=r["route"],adapter=r["adapter"])
+        catalog.register(policy.route,policy.adapter,_factory(r["factory"]))
+        routes.add((policy.route,policy.adapter))
+    tenants=[]
+    tenant_names=set()
+    for value in _list(doc["tenants"]):
+        t=_keys(value,{"tenant","max_calls","max_active_tasks"})
+        name=_id(t["tenant"])
+        _bounded_int(t["max_calls"],0,100)
+        _bounded_int(t["max_active_tasks"],1,10000)
+        if name in tenant_names:
+            raise ValueError("duplicate tenant")
+        tenant_names.add(name)
+        tenants.append(dict(t))
+    principals=[]
+    roles={}
+    for value in _list(doc["principals"],1000):
+        p=_keys(value,{"tenant","actor","role","grants"},{"ttl_seconds"})
+        tenant,actor=_id(p["tenant"]),_id(p["actor"])
+        role=p["role"]
+        if tenant not in tenant_names or actor=="host" or role not in ROLES or (tenant,actor) in roles:
+            raise ValueError("invalid/duplicate deployment principal")
+        roles[tenant,actor]=role
+        ttl=p.get("ttl_seconds",7*86400)
+        _bounded_int(ttl,1,30*86400)
+        grants={}
+        for value in _list(p["grants"]):
+            g=_keys(value,{"plugin_id","version","tools"})
+            key=(g["plugin_id"],g["version"])
+            plugin=registry.resolve(*key)
+            tools=g["tools"]
+            if not isinstance(tools,list) or any(type(t) is not str or plugin.tool(t) is None for t in tools) or key in grants:
+                raise ValueError("invalid grant")
+            grants[key]=tools
+        principals.append(dict(tenant=tenant,actor=actor,role=role,grants=grants,ttl_seconds=ttl))
+    profiles=[]
+    names=set()
+    for value in _list(doc["profiles"]):
+        p=_keys(value,{"name","policy","worker","reviewer","tenants"})
+        if not isinstance(p["policy"],dict) or not isinstance(p["tenants"],list):
+            raise ValueError("invalid profile")
+        policy=RunPolicy(**p["policy"])
+        profile=ServiceProfile(p["name"],policy,p["worker"],p["reviewer"],tuple(p["tenants"]))
+        if profile.name in names or (policy.route,policy.adapter) not in routes:
+            raise ValueError("duplicate profile or unavailable route")
+        for tenant in profile.tenants:
+            if roles.get((tenant,profile.worker))!="worker" or roles.get((tenant,profile.reviewer))!="reviewer":
+                raise ValueError("profile requires assigned worker and reviewer identities")
+        names.add(profile.name)
+        profiles.append(profile)
+    return Deployment(registry,catalog,tuple(profiles),tuple(tenants),tuple(principals))

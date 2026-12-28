@@ -68,3 +68,23 @@ jobs:
           python -m examples.m1_demo --decision reject
           python -m examples.m3_agent_demo --decision approve
           python -m examples.m3_agent_demo --decision reject
+
+  container-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and exercise separate API and worker containers
+        run: |
+          python -m harness_service bootstrap --data-dir .qh/service
+          export HARNESS_UID=$(id -u)
+          export HARNESS_GID=$(id -g)
+          docker compose up --build -d
+          python -m examples.service_client --plugin support --decision approve --timeout 60
+          python -m examples.service_client --plugin quant --decision reject --timeout 60
+      - name: Stop reference deployment
+        if: always()
+        run: docker compose down

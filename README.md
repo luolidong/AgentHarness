@@ -2,7 +2,7 @@
 
 **以通用企业级 Agent Harness 为产品，以量化研究为参考业务插件。** 框架不依赖量化领域；业务、模型与持久化实现通过明确的边界组合，不在 Runtime 内编写业务分支。
 
-当前版本：`0.8.0`（H2 双执行器、模型网关及上下文工程单机切片）。企业级是建设目标，目前仍为可信 Host 管理的单机研发框架，不是生产安全沙箱。
+当前版本：`0.9.0`（H3a 单机服务化运行平台）。企业级是建设目标，目前仍为可信 Host 管理的单机研发框架，不是生产安全沙箱。
 
 ## 通用能力
 
@@ -14,7 +14,24 @@
 - 量化研究插件与离线工单分析插件共用同一 Runtime、存储和图。
 - H1 受管模式：持久化身份/租户、四类角色、版本和工具级授权、任务分配、独立审批、凭证过期/撤销、租户任务限额、身份审计。
 
-## 快速开始：H2 通用 Agent 执行层
+## 快速开始：H3a 通用 Harness 服务
+
+Python 3.11+，在项目根目录的不同终端分别运行：
+
+```bash
+python -m harness_service bootstrap --data-dir .qh/service
+# API 终端
+python -m harness_service serve --db .qh/service/db/harness.sqlite
+# Worker 终端
+python -m harness_service worker --db .qh/service/db/harness.sqlite --token-file .qh/service/credentials/worker.token
+# 示例客户端终端
+python -m examples.service_client --plugin support --decision approve
+python -m examples.service_client --plugin quant --decision reject
+```
+
+H3a 提供认证 API、持久任务队列、独立 Worker、原子幂等提交/审批入队、显式故障恢复和配置化可信插件装载。支持 Docker Compose 本机部署；`examples/deployment.support.json` 示范只启用工单业务，内核无需改动。详见 [H3a 服务平台运行、API 与部署指南](docs/service-platform.md)。
+
+## H2 通用 Agent 执行层
 
 ```bash
 python -m examples.execution_demo --plugin support --decision approve
@@ -74,6 +91,10 @@ python -m unittest discover -s tests -v
 
 ```mermaid
 flowchart TD
+    API[HTTP API] --> Queue[Durable task queue]
+    W[Independent Worker] --> Queue
+    Queue --> CP
+    W --> E
     H[Trusted Host / Scoped Session API] --> CP[ControlPlane: identity / tenancy / review]
     CP --> R[Generic Harness Runtime]
     E[Structured Agent / Deep Agents adapter] --> MG[Model Gateway / durable budget]
@@ -99,6 +120,11 @@ harness_core/
   runtime.py         # Domain-neutral orchestration and enforcement
   store.py           # Repository protocol + SQLite implementation
   adapters/          # Optional Deep Agents graph adapter
+harness_service/
+  queue.py           # Durable queue, claims and recovery
+  http.py            # Scoped HTTP API
+  worker.py          # Independent adapter runner
+  config.py          # Trusted deployment manifest
 harness_plugins/
   quant.py           # Existing quant capabilities behind PluginSpec
   support.py         # Non-financial reference plugin
@@ -163,4 +189,4 @@ python -m examples.m4_paper demo
 
 ## 边界及未完成项
 
-当前仅支持可信 Host 注册的只读、确定性、有限执行插件，不加载不可信代码。H1 提供单机应用层身份、授权、租户与审批隔离；尚无 OIDC/SSO、独立租户数据库、进程隔离、凭证服务、外部副作用工具、分布式执行或高可用，不是生产安全边界。插件 Manifest 哈希固定声明，不代替代码签名。H2 已验证真实 Deep Agents 图及独立 Structured Agent；LangChain JSON 模型桥接使用脚本化模型验证，未验证任何真实模型供应商的可靠性、延迟与实际 token/费用。当前记忆只在任务内持久化，未实现跨任务语义检索。量化案例无真实资金和券商能力，30 天连续纸面运行尚未完成，不作为通用框架交付门槛。详见新版路线图。
+H3a 的独立 Worker 与 HTTP 是单机参考实现，尚无 TLS/OIDC 或分布式故障接管，必须限制在可信环境。当前仅支持可信 Host 注册的只读、确定性、有限执行插件，不加载不可信代码。H1 提供单机应用层身份、授权、租户与审批隔离；尚无 OIDC/SSO、独立租户数据库、进程隔离、凭证服务、外部副作用工具、分布式执行或高可用，不是生产安全边界。插件 Manifest 哈希固定声明，不代替代码签名。H2 已验证真实 Deep Agents 图及独立 Structured Agent；LangChain JSON 模型桥接使用脚本化模型验证，未验证任何真实模型供应商的可靠性、延迟与实际 token/费用。当前记忆只在任务内持久化，未实现跨任务语义检索。量化案例无真实资金和券商能力，30 天连续纸面运行尚未完成，不作为通用框架交付门槛。详见新版路线图。

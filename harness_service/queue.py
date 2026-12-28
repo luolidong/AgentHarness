@@ -1,0 +1,325 @@
+"""Durable single-host queue, sharing the control-plane SQLite transaction.
+
+Claims are exclusive and persistent, not expiring leases. Recovery requires
+trusted host confirmation that the previous worker has stopped. Worker
+credentials and Python APIs remain trusted; only the scoped HTTP API is exposed.
+"""
+from dataclasses import dataclass, asdict
+import json
+import re
+from typing import Protocol
+from uuid import uuid4
+
+from harness_core.contracts import ApprovalRequest, encode, fingerprint
+from harness_core.control import _id, _bounded_int
+from harness_core.execution import ExecutionLedger, RunPolicy, _schema
+
+STATES = ("ready", "claimed", "parked", "blocked", "done")
+
+
+@dataclass(frozen=True)
+class ServiceProfile:
+    name: str
+    policy: RunPolicy
+    worker: str
+    reviewer: str
+    tenants: tuple[str, ...]
+
+    def __post_init__(self):
+        for value in (self.name, self.worker, self.reviewer):
+            _id(value)
+        if not isinstance(self.policy, RunPolicy) or isinstance(self.tenants, str):
+            raise ValueError("invalid service profile")
+        tenants = tuple(self.tenants)
+        if not tenants or len(set(tenants)) != len(tenants):
+            raise ValueError("explicit unique profile tenants required")
+        for tenant in tenants:
+            _id(tenant)
+        object.__setattr__(self, "tenants", tenants)
+
+
+@dataclass(frozen=True)
+class JobClaim:
+    task_id: str
+    claim_id: str
+    action: str
+    policy: RunPolicy
+
+
+class QueueRepository(Protocol):
+    """Worker-facing storage port. Other implementations must preserve atomic
+    task/queue transitions and H1/H2 checks; only SQLite is implemented today.
+    """
+    def session(self, token): ...
+    def claim(self, token) -> JobClaim | None: ...
+    def reviewed(self, token, claim: JobClaim): ...
+    def settle(self, token, claim: JobClaim, *, pending=None, error=False): ...
+
+
+class SQLiteTaskQueue:
+    def __init__(self, plane, profiles):
+        self.plane = plane
+        self.profiles = {}
+        for profile in profiles:
+            if not isinstance(profile, ServiceProfile) or profile.name in self.profiles:
+                raise ValueError("invalid/duplicate service profile")
+            self.profiles[profile.name] = profile
+        with plane._store._tx() as db:
+            _schema(db)
+            db.execute("""CREATE TABLE IF NOT EXISTS service_jobs(
+                task_id TEXT PRIMARY KEY REFERENCES control_assignments(task_id),
+                tenant TEXT NOT NULL, requester TEXT NOT NULL, key_hash TEXT NOT NULL,
+                request_hash TEXT NOT NULL, profile TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('ready','claimed','parked','blocked','done')),
+                action TEXT NOT NULL CHECK(action IN ('start','retry','resume','inspect')),
+                claim_id TEXT, claimed_at TEXT, pending_call_id TEXT, reason TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(tenant,requester,key_hash))""")
+            db.execute("CREATE INDEX IF NOT EXISTS service_ready ON service_jobs(tenant,state)")
+
+    def session(self, token):
+        return self.plane.session(token)
+
+    @staticmethod
+    def _job(db, task_id):
+        row = db.execute("SELECT * FROM service_jobs WHERE task_id=?", (task_id,)).fetchone()
+        if row is None:
+            raise PermissionError("service task unavailable")
+        return row
+
+    @staticmethod
+    def _view(task, job):
+        return {"id":task.id, "plugin_id":task.plugin_id,"version":task.version,
+                "goal":task.goal,"status":task.status,"answer":task.answer,
+                "calls_used":task.calls_used,"max_calls":task.max_calls,
+                "queue":job["state"],"profile":job["profile"],"reason":job["reason"]}
+
+    def _task(self, token, task_id, action, role, fn):
+        runtime = self.session(token)
+        def op(db, p, task, assignment):
+            job = self._job(db, task.id)
+            return fn(db, p, task, assignment, job)
+        return runtime._task_op(action, task_id, role, op)
+
+    def submit(self, token, key, spec):
+        if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", key):
+            raise ValueError("valid idempotency key required")
+        required = {"profile","plugin_id","version","goal","context","skill","allowed_tools","max_calls"}
+        if not isinstance(spec, dict) or set(spec) != required:
+            raise ValueError("invalid task submission fields")
+        if not all(isinstance(spec[k], str) for k in ("profile","plugin_id","version","goal","skill")):
+            raise ValueError("invalid task field types")
+        if not isinstance(spec["context"], dict) or not isinstance(spec["allowed_tools"],list) or not all(isinstance(x,str) for x in spec["allowed_tools"]):
+            raise ValueError("invalid task context or tool list")
+        body_hash = fingerprint(encode(spec))
+        key_hash = fingerprint(key)
+        runtime = self.session(token)
+        def op(db, p):
+            self.plane._role(p,"requester")
+            old = db.execute("SELECT * FROM service_jobs WHERE tenant=? AND requester=? AND key_hash=?",
+                             (p.tenant,p.actor,key_hash)).fetchone()
+            if old:
+                if old["request_hash"] != body_hash:
+                    raise ValueError("idempotency conflict")
+                task,_ = self.plane._access(db,p,old["task_id"])
+                return self._view(task,old)
+            profile = self.profiles.get(spec["profile"])
+            if profile is None or p.tenant not in profile.tenants:
+                raise PermissionError("profile unavailable")
+            data = {k:v for k,v in spec.items() if k != "profile"}
+            task = runtime.create_task(worker=profile.worker,reviewer=profile.reviewer,**data)
+            # Trusted host pins policy at submission, not from client options.
+            ExecutionLedger._pin(db,task,profile.policy,allow_create=True)
+            db.execute("""INSERT INTO service_jobs(task_id,tenant,requester,key_hash,request_hash,profile,state,action)
+                VALUES(?,?,?,?,?,?,'ready','start')""",
+                (task.id,p.tenant,p.actor,key_hash,body_hash,profile.name))
+            self.plane._event(db,p,"service_enqueued","allowed",task.id)
+            return self._view(task,self._job(db,task.id))
+        return runtime._op("service_submit",op)
+
+    def get(self, token, task_id):
+        return self._task(token,task_id,"service_read",None,
+                          lambda db,p,task,a,job:self._view(task,job))
+
+    def list(self, token, *, limit=50):
+        _bounded_int(limit,1,100)
+        def op(db,p):
+            rows=db.execute("SELECT task_id FROM service_jobs WHERE tenant=? ORDER BY rowid DESC",(p.tenant,))
+            result=[]
+            for row in rows:
+                try:
+                    task,_=self.plane._access(db,p,row["task_id"])
+                except PermissionError:
+                    continue
+                result.append(self._view(task,self._job(db,task.id)))
+                if len(result)>=limit:
+                    break
+            return result
+        return self.session(token)._op("service_list",op)
+
+    def pending(self, token, task_id):
+        runtime=self.session(token)
+        def op(db,p,task,a,job):
+            if job["state"]!="parked" or task.status!="waiting_approval":
+                raise RuntimeError("task not parked for review")
+            req=runtime.pending_request(task.id,job["pending_call_id"])
+            return {**asdict(req),"binding":req.binding}
+        return self._task(token,task_id,"service_pending","reviewer",op)
+
+    def review(self, token, task_id, call_id, binding, approve):
+        if not isinstance(call_id,str) or not isinstance(binding,str) or type(approve) is not bool:
+            raise ValueError("invalid review")
+        runtime=self.session(token)
+        def op(db,p,task,a,job):
+            if job["state"]!="parked" or task.status!="waiting_approval":
+                raise RuntimeError("task not parked for review")
+            if job["pending_call_id"]!=call_id:
+                raise PermissionError("proposal mismatch")
+            req=runtime.pending_request(task.id,call_id)
+            if req.binding!=binding:
+                raise PermissionError("proposal mismatch")
+            runtime.record_decision(req,approve=approve)
+            db.execute("UPDATE service_jobs SET state='ready',action='resume',reason=NULL WHERE task_id=?",(task.id,))
+            return self._view(task,self._job(db,task.id))
+        return self._task(token,task_id,"service_review","reviewer",op)
+
+    def result(self, token, task_id, call_id):
+        runtime=self.session(token)
+        return self._task(token,task_id,"service_result",None,
+                          lambda db,p,task,a,job:runtime.get_result(task.id,call_id))
+
+    def execution(self, token, task_id):
+        runtime=self.session(token)
+        return self._task(token,task_id,"service_execution",None,
+                          lambda db,p,task,a,job:ExecutionLedger(runtime).snapshot(task.id))
+
+    def metrics(self, token):
+        def op(db,p):
+            self.plane._role(p,"auditor")
+            counts={s:0 for s in STATES}
+            for row in db.execute("SELECT state,count(*) AS n FROM service_jobs WHERE tenant=? GROUP BY state",(p.tenant,)):
+                counts[row["state"]]=row["n"]
+            return counts
+        return self.session(token)._op("service_metrics",op)
+
+    def cancel(self, token, task_id):
+        runtime=self.session(token)
+        def op(db,p,task,a,job):
+            if job["state"]=="claimed":
+                raise PermissionError("claimed task cannot be cancelled")
+            runtime.cancel_task(task.id)
+            db.execute("UPDATE service_jobs SET state='done',reason=NULL,pending_call_id=NULL WHERE task_id=?",(task.id,))
+            return self._view(runtime.get_task(task.id),self._job(db,task.id))
+        return self._task(token,task_id,"service_cancel","requester",op)
+
+    def retry(self, token, task_id):
+        def op(db,p,task,a,job):
+            if job["state"]!="blocked" or task.status not in {"created","failed","waiting_approval"}:
+                raise RuntimeError("task is not retryable")
+            action={"created":"start","failed":"retry","waiting_approval":"inspect"}[task.status]
+            db.execute("UPDATE service_jobs SET state='ready',action=?,reason=NULL,pending_call_id=NULL WHERE task_id=?",(action,task.id))
+            return self._view(task,self._job(db,task.id))
+        return self._task(token,task_id,"service_retry","requester",op)
+
+    @staticmethod
+    def _policy(db,task):
+        return RunPolicy(**json.loads(ExecutionLedger._row(db,task.id)["policy"]))
+
+    def claim(self, token):
+        def op(db,p):
+            self.plane._role(p,"worker")
+            rows=db.execute("""SELECT j.* FROM service_jobs j JOIN control_assignments a ON j.task_id=a.task_id
+                WHERE j.state='ready' AND a.tenant=? AND a.worker=? ORDER BY j.rowid""",(p.tenant,p.actor)).fetchall()
+            for job in rows:
+                try:
+                    task,a=self.plane._access(db,p,job["task_id"],"worker")
+                    self.plane._participants(db,a,task)
+                except PermissionError:
+                    # Persist an authorization block, without revealing identity details.
+                    db.execute("UPDATE service_jobs SET state='blocked',reason='authorization' WHERE task_id=?",(job["task_id"],))
+                    continue
+                expected={"start":"created","retry":"failed","resume":"waiting_approval","inspect":"waiting_approval"}[job["action"]]
+                if task.status!=expected:
+                    db.execute("UPDATE service_jobs SET state='blocked',reason='state_conflict' WHERE task_id=?",(task.id,))
+                    continue
+                claim=JobClaim(task.id,str(uuid4()),job["action"],self._policy(db,task))
+                db.execute("""UPDATE service_jobs SET state='claimed',claim_id=?,claimed_at=CURRENT_TIMESTAMP,
+                    reason=NULL WHERE task_id=? AND state='ready'""",(claim.claim_id,task.id))
+                self.plane._event(db,p,"service_claimed","allowed",task.id)
+                return claim
+            return None
+        return self.session(token)._op("service_claim",op)
+
+    @staticmethod
+    def _check_claim(job,claim):
+        if not isinstance(claim,JobClaim) or job["state"]!="claimed" or job["claim_id"]!=claim.claim_id or job["action"]!=claim.action:
+            raise PermissionError("job claim unavailable")
+
+    def reviewed(self, token, claim):
+        runtime=self.session(token)
+        def op(db,p,task,a,job):
+            self._check_claim(job,claim)
+            if job["action"]!="resume" or task.status!="waiting_approval":
+                raise PermissionError("job is not an approved resume")
+            req,row=runtime._proposal(db,task,job["pending_call_id"])
+            if row["approved"] is None:
+                raise PermissionError("review required")
+            runtime.check_review(req,approve=bool(row["approved"]))
+            return req,bool(row["approved"])
+        return self._task(token,claim.task_id,"service_reviewed","worker",op)
+
+    def settle(self, token, claim, *, pending=None, error=False):
+        runtime=self.session(token)
+        def op(db,p,task,a,job):
+            self._check_claim(job,claim)
+            action=job["action"]
+            call_id=None
+            reason=None
+            if task.status=="running":
+                # Never requeue a running task on timeout or unknown worker failure.
+                raise RuntimeError("host must confirm stopped worker and recover")
+            if task.status in ("succeeded","cancelled"):
+                state="done"
+            elif task.status=="waiting_approval" and not error:
+                if not isinstance(pending,ApprovalRequest):
+                    raise ValueError("exact pending request required")
+                req,row=runtime._proposal(db,task,pending.call_id)
+                if req!=pending:
+                    raise PermissionError("pending proposal mismatch")
+                call_id=req.call_id
+                state="parked" if row["approved"] is None else "ready"
+                action="resume"
+            else:
+                state="blocked"
+                reason="worker_error" if error else "task_failed"
+            db.execute("""UPDATE service_jobs SET state=?,action=?,pending_call_id=?,reason=?,claim_id=NULL,
+                claimed_at=NULL WHERE task_id=?""",(state,action,call_id,reason,task.id))
+            return self._view(task,self._job(db,task.id))
+        return self._task(token,claim.task_id,"service_settle","worker",op)
+
+    def recover_claim(self, tenant, task_id, *, confirmed_stopped):
+        """Trusted deployment operation only: no TTL takeover or public endpoint."""
+        if confirmed_stopped is not True:
+            raise ValueError("confirm old worker process stopped")
+        _id(tenant)
+        with self.plane._store._tx() as db:
+            job=self._job(db,task_id)
+            if job["tenant"]!=tenant or job["state"]!="claimed":
+                raise PermissionError("claim unavailable")
+            task=self.plane._runtime.get_task(task_id)
+            if task.status=="running":
+                self.plane.recover_task(tenant,task_id,confirmed_stopped=True)
+                task=self.plane._runtime.get_task(task_id)
+            if task.status in {"succeeded","cancelled"}:
+                state,action,reason="done",job["action"],None
+            elif task.status=="created":
+                state,action,reason="ready","start",None
+            elif task.status=="waiting_approval":
+                # Reinspect exact checkpoint on next worker; don't guess pending ID.
+                state,action,reason="ready","inspect",None
+            else:
+                state,action,reason="blocked","retry","recovered"
+            db.execute("""UPDATE service_jobs SET state=?,action=?,reason=?,claim_id=NULL,claimed_at=NULL,
+                pending_call_id=NULL WHERE task_id=?""",(state,action,reason,task.id))
+            self.plane._event(db,self.plane._host(tenant),"service_recovered","allowed",task.id)
+            return self._view(task,self._job(db,task.id))
