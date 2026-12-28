@@ -25,6 +25,7 @@ jobs:
         run: |
           python -m quant_harness
           python -m examples.m2_backtest
+          python -m examples.m3_study
 
   agent-integration:
     runs-on: ubuntu-latest
@@ -46,3 +47,5 @@ jobs:
         run: |
           python -m examples.m1_demo --decision approve
           python -m examples.m1_demo --decision reject
+          python -m examples.m3_agent_demo --decision approve
+          python -m examples.m3_agent_demo --decision reject

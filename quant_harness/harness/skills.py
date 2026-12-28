@@ -45,4 +45,12 @@ def default_skills() -> SkillRegistry:
         "Report realized historical simulation metrics with costs, sizing and open-position "
         "limitations; do not treat them as forecasts, recommend real trades or invent results.",
     ))
+    registry.register(Skill(
+        "walk-forward-study", "1.0.0",
+        "Formulate research hypotheses and critique the fixed host-approved candidate set. "
+        "Request the study tool only when necessary. Distinguish training from unseen folds; "
+        "report all gate failures and stress limitations. A passed research gate is not "
+        "strategy release approval. Never change criteria after seeing results, invent results "
+        "or trade. Delegate qualitative critique only to text-only research subagents.",
+    ))
     return registry

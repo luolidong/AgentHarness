@@ -17,9 +17,11 @@ from uuid import uuid4
 from quant_harness.harness.skills import Skill, SkillRegistry, default_skills
 from quant_harness.quant.metrics import summarize_prices
 from quant_harness.quant.backtest import BacktestRequest, run_backtest as evaluate_backtest
+from quant_harness.quant.study import StudyRequest, run_study as evaluate_study, study_summary
 
 METRICS_TOOL = "research_price_metrics"
 BACKTEST_TOOL = "research_run_backtest"
+STUDY_TOOL = "research_run_study"
 
 
 def _json(value: Any) -> str:
@@ -39,9 +41,12 @@ class ResearchTask:
     status: str
     answer: str | None
     backtest_request: BacktestRequest | None = None
+    study_request: StudyRequest | None = None
 
     @property
     def domain_tool(self) -> str:
+        if self.study_request is not None:
+            return STUDY_TOOL
         return BACKTEST_TOOL if self.backtest_request is not None else METRICS_TOOL
 
 
@@ -64,6 +69,11 @@ class ResearchStore:
                     task_id TEXT PRIMARY KEY REFERENCES tasks(id),
                     request TEXT NOT NULL, experiment_id TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS study_requests (
+                    task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+                    request TEXT NOT NULL, study_id TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS study_request_identity ON study_requests(study_id);
                 CREATE TABLE IF NOT EXISTS approvals (
                     task_id TEXT NOT NULL REFERENCES tasks(id), call_id TEXT NOT NULL,
                     approved INTEGER NOT NULL,
@@ -162,6 +172,44 @@ class ResearchStore:
             self._event(db, task_id, "created")
         return self.get_task(task_id)
 
+    def create_study_task(self, goal: str, request: StudyRequest, *,
+                          allowed_tools: Sequence[str] = (), max_calls: int = 1,
+                          skill_name: str = "walk-forward-study") -> ResearchTask:
+        if not isinstance(goal, str) or not goal.strip() or len(goal) > 8000:
+            raise ValueError("goal must be nonempty and at most 8000 characters")
+        if type(max_calls) is not int or not 0 <= max_calls <= 1:
+            raise ValueError("study budget must be zero or one")
+        if isinstance(allowed_tools, str) or any(t != STUDY_TOOL for t in allowed_tools):
+            raise ValueError("unknown research tool")
+        if not isinstance(request, StudyRequest):
+            raise ValueError("validated study request required")
+        skill = self._skills.get(skill_name)
+        task_id = str(uuid4())
+        with self._transaction() as db:
+            db.execute(
+                """INSERT INTO tasks(id,goal,prices,dataset_hash,skill,allowed_tools,
+                    max_calls,status) VALUES(?,?,?,?,?,?,?,?)""",
+                (task_id, goal.strip(), _json([float(b.close) for b in request.snapshot.bars]),
+                 request.snapshot.dataset_hash, _json(asdict(skill)),
+                 _json(sorted(set(allowed_tools))), max_calls, "created"),
+            )
+            db.execute("INSERT INTO study_requests VALUES(?,?,?)",
+                       (task_id, _json(request.payload()), request.study_id))
+            self._event(db, task_id, "created")
+        return self.get_task(task_id)
+
+    @staticmethod
+    def _study_request(db: sqlite3.Connection, row: sqlite3.Row) -> StudyRequest | None:
+        record = db.execute("SELECT request,study_id FROM study_requests WHERE task_id=?",
+                            (row["id"],)).fetchone()
+        if record is None:
+            return None
+        request = StudyRequest.from_payload(json.loads(record["request"]))
+        if (request.study_id != record["study_id"]
+                or request.snapshot.dataset_hash != row["dataset_hash"]):
+            raise ValueError("study request fingerprint mismatch")
+        return request
+
     @staticmethod
     def _backtest_request(db: sqlite3.Connection, row: sqlite3.Row) -> BacktestRequest | None:
         record = db.execute("SELECT request,experiment_id FROM backtest_requests WHERE task_id=?",
@@ -176,6 +224,8 @@ class ResearchStore:
 
     @staticmethod
     def _domain_tool(db: sqlite3.Connection, task_id: str) -> str:
+        if db.execute("SELECT 1 FROM study_requests WHERE task_id=?", (task_id,)).fetchone():
+            return STUDY_TOOL
         return (BACKTEST_TOOL if db.execute(
             "SELECT 1 FROM backtest_requests WHERE task_id=?", (task_id,)).fetchone()
                 else METRICS_TOOL)
@@ -188,7 +238,7 @@ class ResearchStore:
                 row["dataset_hash"], Skill(**json.loads(row["skill"])),
                 tuple(json.loads(row["allowed_tools"])), row["max_calls"],
                 row["calls_used"], row["status"], row["answer"],
-                self._backtest_request(db, row),
+                self._backtest_request(db, row), self._study_request(db, row),
             )
 
     def claim(self, task_id: str, expected: str) -> None:
@@ -258,6 +308,48 @@ class ResearchStore:
                 raise ValueError("missing backtest request")
             return evaluate_backtest(request).payload()
         return self._execute_tool(task_id, call_id, BACKTEST_TOOL, compute)
+
+    def run_study(self, task_id: str, call_id: str) -> dict[str, Any]:
+        def compute(db: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+            request = self._study_request(db, row)
+            if request is None:
+                raise ValueError("missing study request")
+            return evaluate_study(request)
+        return self._execute_tool(task_id, call_id, STUDY_TOOL, compute)
+
+    def study_memory(self, *, dataset_hash: str | None = None,
+                     study_id: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        """Host-only structured research memory. No model-generated instructions."""
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("memory limit must be 1 to 100")
+        for key in (dataset_hash, study_id):
+            if key is not None and (not isinstance(key, str) or len(key) != 64
+                                    or any(c not in "0123456789abcdef" for c in key)):
+                raise ValueError("invalid research identity")
+        with self._transaction() as db:
+            rows = db.execute("""
+                SELECT a.task_id,a.call_id,a.event,a.reason,a.at,t.dataset_hash,
+                       t.status,s.study_id,r.result
+                FROM audit a JOIN study_requests s ON s.task_id=a.task_id
+                JOIN tasks t ON t.id=a.task_id
+                LEFT JOIN results r ON r.task_id=a.task_id AND r.call_id=a.call_id
+                WHERE a.event IN ('rejected','tool_succeeded','tool_failed')
+                AND (? IS NULL OR t.dataset_hash=?) AND (? IS NULL OR s.study_id=?)
+                ORDER BY a.sequence DESC LIMIT ?
+            """, (dataset_hash, dataset_hash, study_id, study_id, limit))
+            memory = []
+            for row in rows:
+                outcome = {"tool_succeeded": "succeeded", "tool_failed": "failed",
+                           "rejected": "rejected"}[row["event"]]
+                summary = study_summary(json.loads(row["result"])) if row["result"] else None
+                if summary and (summary["study_id"] != row["study_id"]
+                                or summary["dataset_hash"] != row["dataset_hash"]):
+                    raise ValueError("research memory identity mismatch")
+                memory.append({"task_id": row["task_id"], "call_id": row["call_id"],
+                               "study_id": row["study_id"], "dataset_hash": row["dataset_hash"],
+                               "outcome": outcome, "task_status": row["status"],
+                               "reason": row["reason"], "at": row["at"], "summary": summary})
+            return memory
 
     def _execute_tool(self, task_id: str, call_id: str, name: str,
                       compute: Callable[[sqlite3.Connection, sqlite3.Row], dict[str, Any]]

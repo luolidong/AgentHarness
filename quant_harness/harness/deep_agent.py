@@ -19,7 +19,8 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from quant_harness.harness.runtime import BACKTEST_TOOL, METRICS_TOOL, ResearchStore, ResearchTask
+from quant_harness.harness.runtime import BACKTEST_TOOL, METRICS_TOOL, STUDY_TOOL, ResearchStore, ResearchTask
+from quant_harness.quant.study import study_summary
 
 
 @dataclass(frozen=True)
@@ -65,7 +66,15 @@ class DeepResearchAgent:
             return json.dumps({k: v for k, v in result.items()
                                if k not in {"trades", "equity_curve"}})
 
-        domain = research_run_backtest if task.domain_tool == BACKTEST_TOOL else research_price_metrics
+        @tool(STUDY_TOOL)
+        def research_run_study(runtime: ToolRuntime) -> str:
+            """Run the fixed walk-forward research plan and return independent gate results."""
+            if not runtime.tool_call_id:
+                raise PermissionError("missing tool call identity")
+            return json.dumps(study_summary(store.run_study(task.id, runtime.tool_call_id)))
+
+        domain = {BACKTEST_TOOL: research_run_backtest, METRICS_TOOL: research_price_metrics,
+                  STUDY_TOOL: research_run_study}[task.domain_tool]
         tools = [domain] if task.domain_tool in task.allowed_tools else []
         request = task.backtest_request
         context = (f"Task has {len(task.prices)} synthetic observations; " if request is None
@@ -74,6 +83,31 @@ class DeepResearchAgent:
                         f"Strategy {json.dumps(request.strategy.payload())}. "
                         f"Configuration {json.dumps(request.config.payload())}. ")
 
+        subagents = [{
+            "name": "general-purpose",
+            "description": "Provide text-only critique of research assumptions.",
+            "system_prompt": "Critique claims only; you cannot calculate via domain tools.",
+            "tools": [],
+            "interrupt_on": {},  # no domain tools; do not inherit parent approval interrupts
+            "middleware": [ModelCallLimitMiddleware(run_limit=4, exit_behavior="error")],
+        }]
+        if task.study_request is not None:
+            study = task.study_request
+            context = (f"Fixed research study SHA-256 {study.study_id}; "
+                       f"{study.fold_count} rolling folds; "
+                       f"candidate specs {json.dumps([s.payload() for s in study.candidates])}; "
+                       f"train {study.train_bars}, test {study.test_bars} bars; "
+                       f"costs {json.dumps(study.config.payload())}; "
+                       f"predeclared gate {json.dumps(study.gate.payload())}. ")
+            for name, description, instructions in (
+                ("hypothesis-analyst", "Critique fixed candidate research hypotheses.",
+                 "Discuss economic rationale and assumptions; never modify the plan or invent metrics."),
+                ("evaluation-critic", "Independently critique out-of-sample and stress evidence.",
+                 "Look for selection bias, leakage and omitted market constraints. Do not override gates."),
+            ):
+                subagents.append({"name": name, "description": description,
+                    "system_prompt": instructions, "tools": [], "interrupt_on": {},
+                    "middleware": [ModelCallLimitMiddleware(run_limit=4, exit_behavior="error")]})
         return create_deep_agent(
             model=self.model,
             tools=tools,
@@ -94,13 +128,7 @@ class DeepResearchAgent:
                 operations=["write"], paths=["/skills/**"], mode="deny")],
             # Replace the automatic general-purpose subagent so it cannot
             # inherit the research tool or circumvent main-agent approvals.
-            subagents=[{
-                "name": "general-purpose",
-                "description": "Provide text-only critique of research assumptions.",
-                "system_prompt": "Critique claims only; you cannot calculate via domain tools.",
-                "tools": [],
-                "middleware": [ModelCallLimitMiddleware(run_limit=4, exit_behavior="error")],
-            }],
+            subagents=subagents,
             middleware=[ModelCallLimitMiddleware(thread_limit=12, run_limit=8,
                                                 exit_behavior="error")],
             interrupt_on={task.domain_tool: {"allowed_decisions": ["approve", "reject"]}}
@@ -144,7 +172,8 @@ class DeepResearchAgent:
             raise RuntimeError("unsupported approval request")
         return ApprovalRequest(task.id, calls[0]["id"], task.domain_tool, task.dataset_hash,
                                len(task.prices), task.max_calls - task.calls_used,
-                               task.backtest_request.experiment_id if task.backtest_request else None)
+                               (task.study_request.study_id if task.study_request else
+                                task.backtest_request.experiment_id if task.backtest_request else None))
 
     def _settle(self, task: ResearchTask, graph: Any) -> ResearchTask:
         state = graph.get_state(self._config(task.id))
