@@ -1,5 +1,7 @@
 # 通用企业级 Agent Harness：H0 架构与插件 SDK
 
+> H1 v0.7 新增单机受管模式，参见 [控制平面](control-plane.md)。下文描述 H0 内核及兼容可信模式；H1 独立授权，不自动迁移 H0 数据。
+
 ## 定位及依赖规则
 
 企业级 Harness 是目标产品，业务仅是被治理的能力集合。框架统一负责任务、上下文、规划/适配、控制、持久化和审计；业务插件声明工具、技能、子智能体、输入和结果契约。不会根据业务 ID 在 Runtime 中执行 if/else。依赖方向为 Host → core、插件和适配器；插件 → core 及独立领域；适配器 → core 与 Agent SDK。core 导入不加载 quant、Deep Agents 或 LangChain。支持工单插件时，不需要导入任何量化代码。

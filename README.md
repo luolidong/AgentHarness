@@ -2,7 +2,7 @@
 
 **以通用企业级 Agent Harness 为产品，以量化研究为参考业务插件。** 框架不依赖量化领域；业务、模型与持久化实现通过明确的边界组合，不在 Runtime 内编写业务分支。
 
-当前版本：`0.6.0`（H0 通用内核与可拔插业务）。企业级是建设目标，目前仍为可信 Host 管理的单机研发框架，不是生产安全沙箱。
+当前版本：`0.7.0`（H1 单机企业控制平面）。企业级是建设目标，目前仍为可信 Host 管理的单机研发框架，不是生产安全沙箱。
 
 ## 通用能力
 
@@ -12,8 +12,23 @@
 - 可替换的 TaskRepository 接口，SQLite 实现；真实 Deep Agents / LangGraph 可选适配器，持久 checkpoint、审批恢复、模型调用限制和受控子智能体。
 - 业务上下文及结果摘要由插件显式定义，完整结果保留在 Host 侧；默认摘要为空。
 - 量化研究插件与离线工单分析插件共用同一 Runtime、存储和图。
+- H1 受管模式：持久化身份/租户、四类角色、版本和工具级授权、任务分配、独立审批、凭证过期/撤销、租户任务限额、身份审计。
 
-## 快速开始
+## 快速开始：企业控制平面
+
+Python 3.11+，从项目根目录运行：
+
+```bash
+python -m examples.control_plane_demo --plugin support --decision approve
+python -m examples.control_plane_demo --plugin quant --decision approve
+python -m examples.control_plane_demo --plugin support --decision reject
+```
+
+默认虚构数据、新建临时受管数据库。示例演示请求者、工作者、审批者和审计者分权，以及跨租户访问拒绝。安装 `requirements-agent.lock` 后追加 `--agent` 使用真实 Deep Agents 图和脚本化模型。详见 [H1 控制平面指南](docs/control-plane.md)。
+
+H0 本地可信模式继续保留，**不能用于不可信用户接入；受管任务库不能由 H0 Runtime 打开**。
+
+## H0 兼容快速开始
 
 Python 3.11+，macOS、Linux 或 Windows：
 
@@ -44,8 +59,9 @@ python -m unittest discover -s tests -v
 
 ```mermaid
 flowchart TD
-    H[Trusted Host / Task API] --> R[Generic Harness Runtime]
-    A[Deep Agents adapter] --> R
+    H[Trusted Host / Scoped Session API] --> CP[ControlPlane: identity / tenancy / review]
+    CP --> R[Generic Harness Runtime]
+    A[Managed Deep Agents adapter] --> CP
     R --> P[Task policy / approval / budget]
     R --> G[Versioned plugin registry]
     R --> S[TaskRepository / SQLite]
@@ -58,6 +74,7 @@ flowchart TD
 
 ```text
 harness_core/
+  control.py         # H1 tenant, identity, policy, independent review
   contracts.py       # Tool / Skill / Subagent / Plugin / Task
   registry.py        # Host-controlled version selection
   runtime.py         # Domain-neutral orchestration and enforcement
@@ -127,4 +144,4 @@ python -m examples.m4_paper demo
 
 ## 边界及未完成项
 
-当前仅支持可信 Host 注册的只读、确定性、有限执行插件，不加载不可信代码；不支持生产级身份/租户隔离、外部副作用工具、分布式执行或高可用。插件 Manifest 哈希固定声明，不代替代码签名。Deep Agents 为第一个可选适配器，不代表已经验证其他 Agent 后端。量化案例无真实资金和券商能力，30 天连续纸面运行尚未完成，不作为通用框架交付门槛。详见新版路线图。
+当前仅支持可信 Host 注册的只读、确定性、有限执行插件，不加载不可信代码。H1 提供单机应用层身份、授权、租户与审批隔离；尚无 OIDC/SSO、独立租户数据库、进程隔离、凭证服务、外部副作用工具、分布式执行或高可用，不是生产安全边界。插件 Manifest 哈希固定声明，不代替代码签名。Deep Agents 为第一个可选适配器，不代表已经验证其他 Agent 后端。量化案例无真实资金和券商能力，30 天连续纸面运行尚未完成，不作为通用框架交付门槛。详见新版路线图。

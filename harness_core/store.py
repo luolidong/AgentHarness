@@ -30,6 +30,8 @@ class TaskRepository(Protocol):
 class SQLiteTaskStore:
     """Trusted local SQLite journal. Only pure bounded tools within a transaction."""
 
+    _managed_storage = False
+
     def __init__(self, path: str | Path):
         self.path = str(path)
         if self.path == ":memory:":
@@ -58,6 +60,9 @@ class SQLiteTaskStore:
         db.execute("PRAGMA foreign_keys=ON")
         try:
             db.execute("BEGIN IMMEDIATE")
+            managed = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_mode'").fetchone()
+            if managed and not self._managed_storage:
+                raise PermissionError("managed database requires the ControlPlane")
             yield db
             db.commit()
         except BaseException:

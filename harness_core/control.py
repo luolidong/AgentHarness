@@ -1,0 +1,456 @@
+"""H1 single-host control plane.
+
+The deployment host provisions identities and owns SQLite, registry and model.
+Clients receive only opaque bearer credentials and the scoped session API.
+No business-specific policy; all authorization and durable tool execution share
+a SQLite transaction. This is not a process or hostile-code sandbox.
+"""
+from contextlib import contextmanager
+from dataclasses import dataclass
+import hashlib
+import json
+import re
+import secrets
+import sqlite3
+from threading import local
+import time
+
+from harness_core.contracts import ApprovalRequest, encode
+from harness_core.runtime import HarnessRuntime
+from harness_core.store import SQLiteTaskStore
+
+ROLES = {"requester", "worker", "reviewer", "auditor"}
+
+
+def _id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", value):
+        raise ValueError("invalid identifier")
+    return value
+
+
+def _bounded_int(value, low, high):
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError("invalid resource limit")
+    return value
+
+
+def _digest(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+class _ManagedStore(SQLiteTaskStore):
+    """Internal repository. Nested transactions reuse the outer authorization
+    transaction in the current thread, including tool outcome and audit.
+    """
+    _managed_storage = True
+
+    def __init__(self, path):
+        self._local = local()
+        self.path = str(path)
+        if self.path == ":memory:":
+            raise ValueError("managed storage must be durable")
+        with super()._tx() as db:
+            mode = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_mode'").fetchone()
+            if not mode:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchone():
+                    raise ValueError("use a new database; legacy storage cannot be silently converted")
+                db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=1))")
+                db.execute("INSERT INTO control_mode VALUES(1)")
+            elif db.execute("SELECT version FROM control_mode").fetchone()[0] != 1:
+                raise ValueError("unknown control database version")
+        super().__init__(path)
+
+    @contextmanager
+    def _tx(self):
+        current = getattr(self._local, "db", None)
+        if current is not None:
+            yield current
+            return
+        with super()._tx() as db:
+            self._local.db = db
+            try:
+                yield db
+            finally:
+                del self._local.db
+
+
+@dataclass(frozen=True)
+class _Principal:
+    tenant: str
+    actor: str
+    role: str
+    grants: tuple
+
+
+class ControlPlane:
+    """Trusted-host provisioning and a factory for scoped authenticated sessions."""
+    def __init__(self, registry, path):
+        self._registry = registry
+        self._store = _ManagedStore(path)
+        self._runtime = HarnessRuntime(registry, self._store)
+        self.path = self._store.path
+        with self._store._tx() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS control_tenants(
+                tenant TEXT PRIMARY KEY, max_calls INTEGER NOT NULL, max_active_tasks INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS control_principals(
+                tenant TEXT NOT NULL REFERENCES control_tenants(tenant), actor TEXT NOT NULL, role TEXT NOT NULL,
+                token_hash TEXT UNIQUE NOT NULL, grants TEXT NOT NULL, expires_at INTEGER NOT NULL,
+                revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(tenant,actor))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS control_assignments(
+                task_id TEXT PRIMARY KEY REFERENCES harness_tasks(id), tenant TEXT NOT NULL,
+                requester TEXT NOT NULL, worker TEXT NOT NULL, reviewer TEXT NOT NULL,
+                FOREIGN KEY(tenant,requester) REFERENCES control_principals(tenant,actor),
+                FOREIGN KEY(tenant,worker) REFERENCES control_principals(tenant,actor),
+                FOREIGN KEY(tenant,reviewer) REFERENCES control_principals(tenant,actor))""")
+            db.execute("""CREATE INDEX IF NOT EXISTS control_assignment_tenant ON control_assignments(tenant)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS control_proposals(
+                task_id TEXT NOT NULL REFERENCES control_assignments(task_id), call_id TEXT NOT NULL,
+                tool TEXT NOT NULL, arguments_json TEXT NOT NULL, binding TEXT NOT NULL,
+                reviewer TEXT, approved INTEGER,
+                PRIMARY KEY(task_id,call_id))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS control_audit(
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT, actor TEXT, role TEXT,
+                action TEXT NOT NULL, outcome TEXT NOT NULL, task_id TEXT, subject TEXT, binding TEXT,
+                at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+
+    @staticmethod
+    def _event(db, principal, action, outcome, task_id=None, *, subject=None, binding=None):
+        tenant, actor, role = (principal.tenant, principal.actor, principal.role) if principal else (None, None, None)
+        db.execute("INSERT INTO control_audit(tenant,actor,role,action,outcome,task_id,subject,binding) VALUES(?,?,?,?,?,?,?,?)",
+                   (tenant, actor, role, action, outcome, task_id, subject, binding))
+
+    @staticmethod
+    def _host(tenant):
+        return _Principal(tenant, "host", "provisioner", ())
+
+    def provision_tenant(self, tenant, *, max_calls=10, max_active_tasks=20):
+        _id(tenant)
+        _bounded_int(max_calls, 0, 100)
+        _bounded_int(max_active_tasks, 1, 10000)
+        with self._store._tx() as db:
+            if db.execute("SELECT 1 FROM control_tenants WHERE tenant=?", (tenant,)).fetchone():
+                raise ValueError("tenant already exists")
+            db.execute("INSERT INTO control_tenants VALUES(?,?,?)", (tenant, max_calls, max_active_tasks))
+            self._event(db, self._host(tenant), "provision_tenant", "allowed")
+
+    def issue_principal(self, tenant, actor, role, *, grants, ttl_seconds=86400):
+        _id(tenant)
+        _id(actor)
+        if actor == "host" or role not in ROLES or not isinstance(grants, dict):
+            raise ValueError("invalid principal")
+        _bounded_int(ttl_seconds, 1, 30 * 86400)
+        normalized = []
+        for key, names in grants.items():
+            if not isinstance(key, tuple) or len(key) != 2 or isinstance(names, str):
+                raise ValueError("grant requires plugin and exact version, with tool collection")
+            plugin = self._registry.resolve(*key)
+            names = tuple(names)
+            if any(type(name) is not str or plugin.tool(name) is None for name in names):
+                raise ValueError("invalid grant tool")
+            normalized.append({"plugin_id": plugin.plugin_id, "version": plugin.version,
+                               "tools": sorted(set(names))})
+        if len(normalized) > 100:
+            raise ValueError("too many grants")
+        encoded = encode({"grants": normalized}, 65536)
+        token = secrets.token_urlsafe(32)
+        with self._store._tx() as db:
+            if not db.execute("SELECT 1 FROM control_tenants WHERE tenant=?", (tenant,)).fetchone():
+                raise ValueError("unknown tenant")
+            if db.execute("SELECT 1 FROM control_principals WHERE tenant=? AND actor=?", (tenant, actor)).fetchone():
+                raise ValueError("principal already exists; identities are not reused")
+            db.execute("INSERT INTO control_principals(tenant,actor,role,token_hash,grants,expires_at) VALUES(?,?,?,?,?,?)",
+                       (tenant, actor, role, _digest(token), encoded, int(time.time()) + ttl_seconds))
+            self._event(db, self._host(tenant), "issue_principal", "allowed", subject=actor)
+        return token
+
+    def revoke_principal(self, tenant, actor):
+        _id(tenant)
+        _id(actor)
+        with self._store._tx() as db:
+            if db.execute("UPDATE control_principals SET revoked=1 WHERE tenant=? AND actor=?", (tenant, actor)).rowcount != 1:
+                raise ValueError("unknown principal")
+            self._event(db, self._host(tenant), "revoke_principal", "allowed", subject=actor)
+
+    def recover_task(self, tenant, task_id, *, confirmed_stopped):
+        """Host-only administrative recovery after confirming a worker stopped."""
+        _id(tenant)
+        if confirmed_stopped is not True:
+            raise ValueError("confirm previous worker stopped")
+        with self._store._tx() as db:
+            if not db.execute("SELECT 1 FROM control_assignments WHERE tenant=? AND task_id=?",
+                              (tenant, task_id)).fetchone():
+                raise PermissionError("task unavailable")
+            self._runtime.recover_abandoned(task_id, confirmed_stopped=True)
+            self._event(db, self._host(tenant), "recover_task", "allowed", task_id)
+
+    @staticmethod
+    def _principal(row):
+        if row is None or row["revoked"] or row["expires_at"] <= time.time():
+            raise PermissionError("identity unavailable")
+        return _Principal(row["tenant"], row["actor"], row["role"], tuple(json.loads(row["grants"])["grants"]))
+
+    def _actor(self, db, tenant, actor):
+        return self._principal(db.execute("SELECT * FROM control_principals WHERE tenant=? AND actor=?",
+                                          (tenant, actor)).fetchone())
+
+    def _authenticate(self, db, token):
+        if not isinstance(token, str) or not 1 <= len(token) <= 256:
+            raise PermissionError("identity unavailable")
+        return self._principal(db.execute("SELECT * FROM control_principals WHERE token_hash=?",
+                                          (_digest(token),)).fetchone())
+
+    @staticmethod
+    def _grant(principal, plugin_id, version, tools):
+        if not any(g["plugin_id"] == plugin_id and g["version"] == version
+                   and set(tools) <= set(g["tools"]) for g in principal.grants):
+            raise PermissionError("capability not granted")
+
+    @staticmethod
+    def _role(principal, role):
+        if principal.role != role:
+            raise PermissionError("role not authorized")
+
+    def _access(self, db, p, task_id, role=None):
+        if role:
+            self._role(p, role)
+        row = db.execute("SELECT * FROM control_assignments WHERE task_id=? AND tenant=?",
+                         (task_id, p.tenant)).fetchone()
+        if row is None or (p.role != "auditor" and row[p.role] != p.actor):
+            raise PermissionError("task unavailable")
+        task = self._runtime.get_task(task_id)
+        self._grant(p, task.plugin_id, task.version, task.allowed_tools)
+        return task, row
+
+    def _participants(self, db, assignment, task):
+        for role in ("requester", "worker", "reviewer"):
+            p = self._actor(db, assignment["tenant"], assignment[role])
+            self._role(p, role)
+            self._grant(p, task.plugin_id, task.version, task.allowed_tools)
+
+    def _op(self, token, action, fn, task_id=None):
+        p = None
+        try:
+            with self._store._tx() as db:
+                p = self._authenticate(db, token)
+                result = fn(db, p)
+                # A direct tool exception that consumed its budget must commit.
+                outcome = "failed" if isinstance(result, _ToolFailure) else "allowed"
+                self._event(db, p, action, outcome, task_id)
+        except (PermissionError, ValueError, KeyError, RuntimeError):
+            # Do not log credentials, arguments, exceptions, or foreign task IDs.
+            with self._store._tx() as db:
+                self._event(db, p, action, "denied")
+            raise
+        if isinstance(result, _ToolFailure):
+            raise RuntimeError("tool execution failed")
+        return result
+
+    def session(self, token):
+        # Authentication is intentionally repeated inside every operation.
+        return ManagedRuntime(self, token)
+
+
+class _ToolFailure:
+    pass
+
+
+class ManagedRuntime:
+    """Scoped facade; the trusted host must not expose its Python internals."""
+    def __init__(self, plane, token):
+        self._plane = plane
+        self._token = token
+        self.path = plane.path
+
+    def _op(self, action, fn, task_id=None):
+        return self._plane._op(self._token, action, fn, task_id)
+
+    def _task_op(self, action, task_id, role, fn):
+        def operation(db, p):
+            task, assignment = self._plane._access(db, p, task_id, role)
+            return fn(db, p, task, assignment)
+        return self._op(action, operation, task_id)
+
+    def create_task(self, *, worker, reviewer, **spec):
+        def create(db, p):
+            plane = self._plane
+            plane._role(p, "requester")
+            _id(worker)
+            _id(reviewer)
+            tools = spec.get("allowed_tools", ())
+            if isinstance(tools, str):
+                raise ValueError("invalid tool grants")
+            tools = tuple(tools)
+            plugin_id, version = spec["plugin_id"], spec["version"]
+            for participant, role in ((p, "requester"), (plane._actor(db, p.tenant, worker), "worker"),
+                                      (plane._actor(db, p.tenant, reviewer), "reviewer")):
+                plane._role(participant, role)
+                plane._grant(participant, plugin_id, version, tools)
+            cap = db.execute("SELECT * FROM control_tenants WHERE tenant=?", (p.tenant,)).fetchone()
+            calls = _bounded_int(spec.get("max_calls", 1), 0, 100)
+            active = db.execute("""SELECT count(*) FROM control_assignments a JOIN harness_tasks t ON t.id=a.task_id
+                WHERE a.tenant=? AND t.status NOT IN ('succeeded','cancelled')""", (p.tenant,)).fetchone()[0]
+            if calls > cap["max_calls"] or active >= cap["max_active_tasks"]:
+                raise PermissionError("tenant resource limit")
+            task = plane._runtime.create_task(**{**spec, "allowed_tools": tools})
+            db.execute("INSERT INTO control_assignments VALUES(?,?,?,?,?)", (task.id, p.tenant, p.actor, worker, reviewer))
+            plane._event(db, p, "task_created", "allowed", task.id)
+            return task
+        return self._op("create_task", create)
+
+    def get_task(self, task_id):
+        return self._task_op("read_task", task_id, None, lambda db, p, task, a: task)
+
+    def list_tasks(self, *, plugin_id=None, limit=20):
+        _bounded_int(limit, 1, 100)
+        def scoped(db, p):
+            rows = db.execute("""SELECT t.id FROM control_assignments a JOIN harness_tasks t ON t.id=a.task_id
+                WHERE a.tenant=? AND (? IS NULL OR t.plugin_id=?)
+                ORDER BY t.rowid DESC""", (p.tenant, plugin_id, plugin_id))
+            result = []
+            for row in rows:
+                try:
+                    task, _ = self._plane._access(db, p, row["id"])
+                except PermissionError:
+                    continue
+                result.append(task)
+                if len(result) >= limit:
+                    break
+            return result
+        return self._op("list_tasks", scoped)
+
+    def claim(self, task_id, expected):
+        def claim(db, p, task, a):
+            self._plane._participants(db, a, task)
+            self._plane._runtime.claim(task.id, expected)
+        return self._task_op("claim", task_id, "worker", claim)
+
+    def finish(self, task_id, status, answer=None):
+        return self._task_op("finish", task_id, "worker",
+                             lambda db, p, task, a: self._plane._runtime.finish(task.id, status, answer))
+
+    def recover_abandoned(self, task_id, *, confirmed_stopped):
+        if confirmed_stopped is not True:
+            raise ValueError("confirm the previous worker stopped")
+        return self.finish(task_id, "failed")
+
+    def cancel_task(self, task_id):
+        def cancel(db, p, task, a):
+            if task.status not in {"created", "waiting_approval", "failed"}:
+                raise PermissionError("task cannot be cancelled")
+            db.execute("UPDATE harness_tasks SET status='cancelled' WHERE id=?", (task.id,))
+            self._plane._store._event(db, task.id, "cancelled")
+        return self._task_op("cancel_task", task_id, "requester", cancel)
+
+    def prepare_call(self, task_id, call_id, name, args):
+        def propose(db, p, task, a):
+            self._plane._participants(db, a, task)
+            req = self._plane._runtime.prepare_call(task.id, call_id, name, args)
+            old = db.execute("SELECT binding FROM control_proposals WHERE task_id=? AND call_id=?",
+                             (task.id, call_id)).fetchone()
+            if old is None:
+                db.execute("INSERT INTO control_proposals(task_id,call_id,tool,arguments_json,binding) VALUES(?,?,?,?,?)",
+                           (task.id, call_id, name, req.arguments_json, req.binding))
+            elif old["binding"] != req.binding:
+                raise PermissionError("proposal binding mismatch")
+            return req
+        return self._task_op("propose", task_id, "worker", propose)
+
+    def _proposal(self, db, task, call_id):
+        row = db.execute("SELECT * FROM control_proposals WHERE task_id=? AND call_id=?",
+                         (task.id, call_id)).fetchone()
+        if row is None:
+            raise PermissionError("proposal unavailable")
+        req = self._plane._runtime.prepare_call(task.id, call_id, row["tool"], json.loads(row["arguments_json"]))
+        if row["binding"] != req.binding:
+            raise PermissionError("proposal binding mismatch")
+        return req, row
+
+    def pending_request(self, task_id, call_id):
+        return self._task_op("read_proposal", task_id, "reviewer",
+                             lambda db, p, task, a: self._proposal(db, task, call_id)[0])
+
+    def record_decision(self, approval, *, approve):
+        if not isinstance(approval, ApprovalRequest) or type(approve) is not bool:
+            raise ValueError("invalid approval")
+        def review(db, p, task, a):
+            self._plane._participants(db, a, task)
+            current, row = self._proposal(db, task, approval.call_id)
+            if current != approval or (approve and current.calls_remaining <= 0):
+                raise PermissionError("approval binding or budget mismatch")
+            if row["approved"] is not None:
+                if row["reviewer"] != p.actor or row["approved"] != int(approve):
+                    raise PermissionError("decision is immutable")
+                return
+            db.execute("UPDATE control_proposals SET reviewer=?,approved=? WHERE task_id=? AND call_id=?",
+                       (p.actor, int(approve), task.id, approval.call_id))
+            self._plane._event(db, p, "review_approved" if approve else "review_rejected",
+                               "allowed", task.id, binding=current.binding)
+        return self._task_op("review", approval.task_id, "reviewer", review)
+
+    def _reviewed(self, db, task, a, request, approve):
+        self._plane._participants(db, a, task)
+        current, row = self._proposal(db, task, request.call_id)
+        if current.binding != request.binding or row["reviewer"] != a["reviewer"] or row["approved"] != int(approve):
+            raise PermissionError("matching independent review required")
+        return current
+
+    def check_review(self, approval, *, approve):
+        if not isinstance(approval, ApprovalRequest) or type(approve) is not bool:
+            raise ValueError("invalid approval")
+        return self._task_op("check_review", approval.task_id, "worker",
+                             lambda db, p, task, a: self._reviewed(db, task, a, approval, approve))
+
+    def confirm_decision(self, approval, *, approve):
+        if not isinstance(approval, ApprovalRequest) or type(approve) is not bool:
+            raise ValueError("invalid approval")
+        def confirm(db, p, task, a):
+            current = self._reviewed(db, task, a, approval, approve)
+            self._plane._runtime.record_decision(current, approve=approve)
+        return self._task_op("confirm_review", approval.task_id, "worker", confirm)
+
+    def execute(self, task_id, call_id, name, args):
+        def execute(db, p, task, a):
+            runtime = self._plane._runtime
+            req = runtime.prepare_call(task.id, call_id, name, args)
+            current = self._reviewed(db, task, a, req, True)
+            runtime.record_decision(current, approve=True)
+            try:
+                return runtime.execute(task.id, call_id, name, args)
+            except RuntimeError as exc:
+                if str(exc) != "tool execution failed":
+                    raise
+                return _ToolFailure()
+        return self._task_op("execute", task_id, "worker", execute)
+
+    def plugin_for(self, task):
+        # Never trust a caller-provided task snapshot.
+        def get(db, p, current, a):
+            if current.task_hash != task.task_hash:
+                raise PermissionError("task snapshot mismatch")
+            self._plane._participants(db, a, current)
+            return self._plane._runtime.plugin_for(current)
+        return self._task_op("plugin", task.id, "worker", get)
+
+    def context_summary(self, task):
+        return self._task_op("context_summary", task.id, "worker",
+                             lambda db, p, current, a: self._plane._runtime.context_summary(current))
+
+    def model_result(self, task_id, name, result):
+        return self._task_op("model_result", task_id, "worker",
+                             lambda db, p, task, a: self._plane._runtime.model_result(task.id, name, result))
+
+    def get_result(self, task_id, call_id):
+        return self._task_op("read_result", task_id, None,
+                             lambda db, p, task, a: self._plane._runtime.get_result(task.id, call_id))
+
+    def audit(self, task_id):
+        return self._task_op("read_audit", task_id, None,
+                             lambda db, p, task, a: self._plane._runtime.audit(task.id))
+
+    def security_audit(self, *, limit=100):
+        _bounded_int(limit, 1, 1000)
+        def logs(db, p):
+            self._plane._role(p, "auditor")
+            return [dict(row) for row in db.execute(
+                "SELECT * FROM control_audit WHERE tenant=? ORDER BY sequence DESC LIMIT ?", (p.tenant, limit))]
+        return self._op("security_audit", logs)

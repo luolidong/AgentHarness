@@ -99,3 +99,25 @@ class DeepHarnessAgent(GraphDriver):
 
     def _record_decision(self, task_id, pending, approve):
         self.store.record_decision(pending, approve=approve)
+
+
+class ManagedDeepHarnessAgent(DeepHarnessAgent):
+    """Independent reviewer records the decision; a worker resumes the graph.
+
+    A resume is never a grant. The control plane checks the persisted review
+    before claim, on confirmation, and again in the actual tool transaction.
+    """
+    def __init__(self, runtime, checkpoint_path, model):
+        from harness_core.control import ManagedRuntime
+        if not isinstance(runtime, ManagedRuntime):
+            raise ValueError("managed runtime required")
+        super().__init__(runtime, checkpoint_path, model)
+
+    def decide(self, task_id, approval: ApprovalRequest, *, approve: bool):
+        if not isinstance(approval, ApprovalRequest) or approval.task_id != task_id:
+            raise ValueError("return the exact inspected approval request")
+        self.store.check_review(approval, approve=approve)
+        return super().decide(task_id, approval, approve=approve)
+
+    def _record_decision(self, task_id, pending, approve):
+        self.store.confirm_decision(pending, approve=approve)
