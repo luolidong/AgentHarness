@@ -8,7 +8,7 @@ _WORKER_EVENTS={"worker_claimed","worker_settled","worker_failed","worker_lease_
                 "worker_storage_backoff"}
 _QUEUE_STATES={"ready","claimed","parked","blocked","done"}
 _HTTP_ROUTES={"livez","readyz","healthz","tasks","metrics","operations","task",
-              "pending","execution","result","review","cancel","retry","unmatched","busy","admin_console","admin_overview","admin_audit"}
+              "pending","execution","result","review","cancel","retry","unmatched","busy","admin_console","admin_overview","admin_audit","prometheus"}
 
 
 def _identifier(value):
@@ -58,3 +58,32 @@ class JsonEvents:
         self._emit({"event":"http_request","method":method if method in {"GET","POST"} else "other",
                     "route":route if route in _HTTP_ROUTES else "unmatched",
                     "status":status,"duration_ms":duration_ms,"request_id":_identifier(request_id)})
+
+def prometheus_text(report):
+    """Fixed-label Prometheus text export of one already-authorized snapshot.
+
+    All samples are gauges (restores may reduce durable counts). No tenant,
+    task, identity, route, provider, or arbitrary database values as labels.
+    """
+    lines=[]
+    def family(name,values):
+        lines.append("# TYPE "+name+" gauge")
+        for labels,value in values:
+            if type(value) is not int or value<0:
+                raise ValueError("invalid metric value")
+            lines.append(name+labels+" "+str(value))
+    for name,key,labels in (
+        ("harness_queue_jobs","queue",("ready","claimed","parked","blocked","done")),
+        ("harness_tasks","tasks",("created","running","waiting_approval","failed","succeeded","cancelled","other")),
+        ("harness_model_attempts","model_attempts",("reserved","succeeded","failed","overrun","other"))):
+        family(name,[('{state="'+state+'"}',report[key][state]) for state in labels])
+    for key in ("enrolled","active_claims","expired_claims","unleased_claims","missing_fence_claims","recoveries"):
+        family("harness_leases_"+key,[("",report["leases"][key])])
+    for key in ("attempts","reported_attempts","unreported_attempts","reported_input_tokens","reported_output_tokens",
+                "reserved_input_tokens","reserved_output_tokens","reserved_cost_micros","reported_cost_micros"):
+        family("harness_model_usage_"+key,[("",report["model_usage"][key])])
+    for key in ("count","sum","min","max"):
+        value=report["model_latency_ms"][key]
+        if value is not None:
+            family("harness_model_latency_ms_"+key,[("",value)])
+    return ("\n".join(lines)+"\n").encode("ascii")

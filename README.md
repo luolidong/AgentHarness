@@ -2,7 +2,7 @@
 
 **以通用企业级 Agent Harness 为产品，以量化研究为参考业务插件。** 框架不依赖量化领域；业务、模型与持久化实现通过明确的边界组合，不在 Runtime 内编写业务分支。
 
-当前版本：`0.18.0`（H3b-9 外部身份令牌、租户管理、密钥引用与审计导出）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
+当前版本：`0.19.0`（H3b-10 独立进程运行验收、租户观测与性能门槛）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
 
 ## 通用能力
 
@@ -13,6 +13,18 @@
 - 业务上下文及结果摘要由插件显式定义，完整结果保留在 Host 侧；默认摘要为空。
 - 量化研究、离线工单分析、知识目录三个插件共用同一 Runtime 与受管控制平面。
 - H1 受管模式：持久化身份/租户、四类角色、版本和工具级授权、任务分配、独立审批、凭证过期/撤销、租户任务限额、身份审计。
+
+## H3b-10：多进程运行验收与运营指标
+
+- 两个独立 API、独立 Worker、两个租户和三个可替换业务插件的端到端离线验收；主动终止 API 与 claim owner，验证跨 API 幂等提交、真实租约到期接管及旧代次拒绝。
+- `GET /v1/metrics/prometheus` 仅本租户 auditor 可读；持久队列、租约、模型尝试、已报告和未知用量及延迟快照，固定枚举标签、不暴露身份或业务数据。
+- 可配置批数、并发与端到端 p95 / 吞吐验收门槛；不通过则命令非零退出。保持 schema v6，不新增外部依赖。
+
+```bash
+python -m examples.cluster_acceptance --rounds 5 --batch 24 --max-p95-ms 60000 --min-tasks-per-second 1
+```
+
+[运行验收、监控及灾备说明](docs/production-readiness.md)。该测试是单主机多进程、离线合成业务的研发验收，并非数据库自动故障转移、跨主机生产部署、真实模型账单或长期 SLO 的证明。
 
 ## H3b-9：企业身份与租户管理
 
@@ -39,7 +51,7 @@
 - `harness_sdk` 提供独立脚手架、严格版本化 JSON manifest、SKILL.md 和离线契约验收；兼容旧 factory 注册方式。
 - 第三个独立业务 `knowledge` 仅分析固定知识目录元数据，无需量化或模型 SDK。
 - 按插件精确版本持久化 enabled/draining/disabled；停止新任务、保留存量审批与结果、不强制卸载 Python 代码。仅 Host CLI 可以改状态。
-- **历史受管存储 schema v5**：当前 v0.18 旧 v1–v5 必须停止所有旧进程、备份并显式离线升级；不可混跑。
+- **历史受管存储 schema v5**：当前 v0.19 旧 v1–v5 必须停止所有旧进程、备份并显式离线升级；不可混跑。
 
 ```bash
 python -m harness_sdk scaffold /tmp/inventory --plugin-id inventory
@@ -54,7 +66,7 @@ python -m harness_sdk check harness_plugins/knowledge/manifest.json --fixture ha
 - 可选 `HTTPJsonProvider`：标准库、Host 固定模型路由、HTTPS 证书校验、连接/读取超时、可终止本地子进程的总截止、响应大小约束；不隐式重试或跟随重定向。
 - Structured Agent 的 leased Worker 在续租失败时取消支持取消的本地模型传输。远端已开始执行的请求可能仍计费；不保证远端取消，不把未知调用记成零成本。现有 Deep Agents adapter 继续使用其自身 SDK 网络语义。
 - 将一次模型上下文读取合为同租户 scoped 事务，避免在执行热路径扫描完整模型 trace；预留和结算仍分别校验权限及 fencing。
-- 在独立合成部署中使用 SQLite backup API 或 PostgreSQL `pg_dump` / `pg_restore` 恢复两个业务的审批、配额、执行账本。该阶段保持 schema v4；当前 v0.18 使用 v6。
+- 在独立合成部署中使用 SQLite backup API 或 PostgreSQL `pg_dump` / `pg_restore` 恢复两个业务的审批、配额、执行账本。该阶段保持 schema v4；当前 v0.19 使用 v6。
 
 ```bash
 python -m examples.recovery_drill
@@ -67,7 +79,7 @@ python -m examples.recovery_drill
 - PostgreSQL 受管操作共享 schema advisory lock，并对认证身份所属租户取得独占行锁；Host 管理与迁移保留 schema 独占锁。同租户权限、审批、预算、租约、图状态仍原子。
 - Host 持久化配置全局及单租户 active-claim 配额，跨 API/Worker 进程生效；降低限额只停止新领取，不撤销已领取任务。
 - 按租户/模型路由持久化 60 秒模型预约限流、滑动失败窗口熔断及软完成截止时间；迟到响应不进入 Agent 状态，实际报告 token 仍记账。默认均关闭；不自动重放或切换路由。
-- **历史 schema v4**：当前 v0.18 的既有 v1–v5 部署必须停止全部旧 API/Worker/Host、备份并使用 `upgrade --confirmed-stopped`，不允许滚动混跑版本。
+- **历史 schema v4**：当前 v0.19 的既有 v1–v5 部署必须停止全部旧 API/Worker/Host、备份并使用 `upgrade --confirmed-stopped`，不允许滚动混跑版本。
 
 ```bash
 python -m harness_service upgrade --db .qh/service/db/harness.sqlite --confirmed-stopped

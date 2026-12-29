@@ -299,10 +299,21 @@ class RelationalTaskQueue:
                 min(e.latency_ms) AS low,max(e.latency_ms) AS high FROM service_jobs j
                 JOIN execution_attempts e ON e.task_id=j.task_id WHERE j.tenant=?""",(p.tenant,)).fetchone()
             n=int(latency["n"])
+            usage=db.execute("""SELECT count(*) AS attempts,
+                coalesce(sum(CASE WHEN e.reported_input IS NOT NULL AND e.reported_output IS NOT NULL THEN 1 ELSE 0 END),0) AS reported_attempts,
+                coalesce(sum(e.reported_input),0) AS reported_input_tokens,
+                coalesce(sum(e.reported_output),0) AS reported_output_tokens,
+                coalesce(sum(e.reserved_input),0) AS reserved_input_tokens,
+                coalesce(sum(e.reserved_output),0) AS reserved_output_tokens,
+                coalesce(sum(e.reserved_cost),0) AS reserved_cost_micros,
+                coalesce(sum(e.reported_cost),0) AS reported_cost_micros
+                FROM service_jobs j JOIN execution_attempts e ON e.task_id=j.task_id WHERE j.tenant=?""",(p.tenant,)).fetchone()
+            usage={k:int(v) for k,v in dict(usage).items()}
+            usage["unreported_attempts"]=usage["attempts"]-usage["reported_attempts"]
             return {"observed_at_ms":now,"queue":queue,"tasks":tasks,"blocked_reasons":blocked,
                     "leases":{k:int(v) for k,v in dict(leases).items()},
                     "admission":{"max_claimed":self._tenant_limit(db,p.tenant)},
-                    "model_attempts":attempts,
+                    "model_attempts":attempts,"model_usage":usage,
                     "model_latency_ms":{"count":n,"sum":int(latency["total"] or 0),
                         "min":int(latency["low"]) if n else None,"max":int(latency["high"]) if n else None}}
         return self.session(token)._op("service_operations",op)

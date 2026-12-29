@@ -99,12 +99,15 @@ class _Handler(BaseHTTPRequestHandler):
     def _send(self,status,payload):
         self.close_connection=True
         is_page=isinstance(payload,tuple)
+        is_metrics=isinstance(payload,bytes)
         if is_page:
             body,csp=payload
+        elif is_metrics:
+            body=payload
         else:
             body=json.dumps(payload,ensure_ascii=True,allow_nan=False,separators=(",",":")).encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type","text/html; charset=utf-8" if is_page else "application/json; charset=utf-8")
+        self.send_header("Content-Type","text/html; charset=utf-8" if is_page else "text/plain; version=0.0.4; charset=utf-8" if is_metrics else "application/json; charset=utf-8")
         if is_page:
             self.send_header("Content-Security-Policy",csp)
             self.send_header("Referrer-Policy","no-referrer")
@@ -184,6 +187,10 @@ class _Handler(BaseHTTPRequestHandler):
             if len(keys)!=1:
                 raise ValueError("idempotency key required")
             return 202,queue.submit(token,keys[0],self._body())
+        if path=="/v1/metrics/prometheus" and method=="GET":
+            from harness_service.observability import prometheus_text
+            self._route_name="prometheus"
+            return 200,prometheus_text(queue.operations(token))
         if path=="/v1/metrics" and method=="GET":
             self._route_name="metrics"
             return 200,queue.metrics(token)

@@ -1,10 +1,12 @@
 # H3b-4：通用 Harness 运行基础与容量测试（v0.13.0）
 
-> 当前 v0.18.0 使用 schema v6；旧 v1–v5 按 [企业管理升级指南](enterprise-management.md) 离线升级，本文旧版 schema 描述为历史。
+> 当前 v0.19.0 使用 schema v6；旧 v1–v5 按 [企业管理升级指南](enterprise-management.md) 离线升级，本文旧版 schema 描述为历史。
 
 > 当前 v0.16.0 受管存储为 schema v5，旧 v1–v4 必须按 [SDK 与 v5 离线升级指南](plugin-sdk.md) 升级；本文旧版 schema 描述为历史记录。
 
 框架主线：保持业务插件、模型路由和持久化实现可替换。本阶段不增加金融/交易功能，也不支持外部副作用。没有新增依赖；并发控制、日志、基准均使用 Python 标准库，沿用既有 PostgreSQL psycopg 3.2.10 与可选 Agent 栈。
+
+> v0.19 最新多进程验收和 Prometheus 端点见 [运行验收](production-readiness.md)。
 
 ## 1. 部署与兼容性
 
@@ -94,4 +96,4 @@ python -m examples.capacity_benchmark --tasks 64 --workers 4 --tenants 4 \
 - 双后端：审计聚合角色/租户隔离、有限领取扫描、并发 lane/drain、readiness/liveness、日志脱敏、存储失败保留 claim、Structured/真实 Deep Agents graph 的安全恢复。
 - 真实 PostgreSQL：终止持有事务的测试数据库连接，验证回滚、连接丢弃、后续重连且无事务自动重放；真实 lease 和进程故障回归。
 - 双业务多租户混合容量测试：完整审批、结果、预算、隔离验证；HTTP 真实连接过载返回 503。
-- 尚未实现：跨进程动态容量配额、真实模型 route 级熔断与强制可取消超时、数据库细粒度并发、长期 soak/SLO 与高可用/灾备自动化、OTel/Prometheus 外部导出、生产 IAM/密钥与沙箱隔离。
+- 尚未实现：跨进程动态容量配额、真实模型 route 级熔断与强制可取消超时、数据库细粒度并发、长期 soak/SLO 与高可用/灾备自动化、实际 OTel 采集器/Prometheus 服务联调（v0.19 已提供租户授权文本指标）、生产 IAM/密钥与沙箱隔离。

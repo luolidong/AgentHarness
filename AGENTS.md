@@ -23,3 +23,5 @@
 - H3b-8 签名模式只允许经 Host 信任的 Ed25519 公钥和有界纯 Python ZIP，签名及摘要校验先于工厂；签名描述符摘要进入任务 manifest hash，不能同版本替换工厂或制品。所有业务回调均在限额 Linux 子进程，禁止隐式降级到进程内。进程资源限制不是文件/网络/UID 沙箱；不运行不可信制品。Host 版本准入回退必须同一独占事务，既有任务和授权不迁移。
 
 - H3b-9 schema v6 离线升级。外部访问令牌仅以 Host 固定 issuer/audience/Ed25519 公钥和本地持久 subject 绑定认证；不得信任 token role/tenant/grants，禁止外部 worker 绑定与公开签发/Host 管理写接口。撤权、身份到期与 scoped 操作同事务校验。管理视图和审计仅 tenant auditor 可读；不暴露 subject、凭证、密钥、原始数据。命名密钥仅可信 Host route 文件引用；不等于恶意插件沙箱。
+
+- H3b-10 运行验收只允许独立临时 SQLite 或显式确认的 PostgreSQL 测试集群随机 schema；禁止对业务数据库注入故障。监控仅本租户 auditor、固定枚举标签和聚合值；不把未知用量当作已核实零费用、不伪造 histogram 或生产 SLO。API/Worker 进程故障接管不等于数据库 HA 或跨主机验收。
