@@ -15,6 +15,8 @@
 
 建议不同业务以 **Plugin** 为发布边界；Skill、Tool、Subagent 作为内部能力，外部写入则使用独立 Action。模型路由、租户权限和资源预算由可信 Host 控制。禁止在 Runtime 写业务 ID 分支。
 
+[从零开发第一个业务插件（可运行示例）](first-plugin.md)
+
 ## 开发流程
 
 1. 使用 SDK scaffold 创建包、manifest 和 SKILL.md。

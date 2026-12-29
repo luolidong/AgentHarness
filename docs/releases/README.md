@@ -4,6 +4,8 @@
 
 ## 当前版本
 
+项目展示名称为 AgentHarness（原 QuantHarness）。本次名称调整不改变发行包 `quant-harness`、导入模块、schema 或既有插件契约。
+
 **1.0.0rc2 / schema v7**：研发发布候选，尚未签发正式 1.0.0。
 
 | 研发验收证据（RC2） | 结果 |

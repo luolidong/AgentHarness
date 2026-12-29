@@ -1,4 +1,6 @@
-# QuantHarness 文档中心
+# AgentHarness 文档中心
+
+AgentHarness 原名 QuantHarness，历史里程碑、代码模块和学习资料中的旧名称仍指同一个项目。
 
 版本基线：**1.0.0rc2 / schema v7**。项目以可替换业务的企业级 Agent Harness 为目标，量化不是核心依赖。
 
@@ -8,7 +10,7 @@
 |---|---|
 | 初次使用者 | [快速开始](getting-started/README.md) → [业务案例](examples/README.md) |
 | 架构师 / 后端开发 | [架构概览](architecture/README.md) → [执行层](architecture/execution-layer.md) → [控制平面](architecture/control-plane.md) |
-| 业务开发者 | [插件开发](plugins/README.md) → [SDK](plugins/plugin-sdk.md) → [受控 Action](plugins/controlled-actions.md) |
+| 业务开发者 | [第一个业务插件](plugins/first-plugin.md) → [SDK](plugins/plugin-sdk.md) → [受控 Action](plugins/controlled-actions.md) |
 | 运维 / SRE | [部署运维](deployment/README.md) → [运行验收](releases/production-readiness.md) → [预生产演练](releases/preproduction.md) |
 | 项目负责人 | [版本与验收](releases/README.md) → [路线图](releases/roadmap.md) |
 | 学习 / 面试 | [独立题库](interview/README.md) |
