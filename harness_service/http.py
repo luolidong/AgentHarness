@@ -98,9 +98,16 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send(self,status,payload):
         self.close_connection=True
-        body=json.dumps(payload,ensure_ascii=True,allow_nan=False,separators=(",",":")).encode("utf-8")
+        is_page=isinstance(payload,tuple)
+        if is_page:
+            body,csp=payload
+        else:
+            body=json.dumps(payload,ensure_ascii=True,allow_nan=False,separators=(",",":")).encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type","application/json; charset=utf-8")
+        self.send_header("Content-Type","text/html; charset=utf-8" if is_page else "application/json; charset=utf-8")
+        if is_page:
+            self.send_header("Content-Security-Policy",csp)
+            self.send_header("Referrer-Policy","no-referrer")
         self.send_header("Content-Length",str(len(body)))
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
@@ -113,7 +120,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _token(self):
         values=self.headers.get_all("Authorization") or []
-        if len(values)!=1 or not re.fullmatch(r"Bearer [A-Za-z0-9_-]{1,256}",values[0]):
+        if len(values)!=1 or len(values[0])>8199 or not re.fullmatch(r"Bearer (?:[A-Za-z0-9_-]{1,256}|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)",values[0]):
             raise _HttpError(401,"authentication_required")
         return values[0][7:]
 
@@ -145,6 +152,10 @@ class _Handler(BaseHTTPRequestHandler):
         if method=="GET":
             if self.headers.get_all("Transfer-Encoding") or any(x!="0" for x in self.headers.get_all("Content-Length") or []):
                 raise _HttpError(400,"unexpected_body")
+            if path=="/admin":
+                from harness_service.admin_ui import page
+                self._route_name="admin_console"
+                return 200,page()
             if path=="/livez":
                 self._route_name="livez"
                 return 200,{"status":"alive"}
@@ -157,6 +168,14 @@ class _Handler(BaseHTTPRequestHandler):
                     db.execute("SELECT 1 FROM service_jobs LIMIT 1").fetchone()
                 return 200,{"status":"ok"}
         token=self._token()
+        if method=="GET" and path=="/v1/admin/overview":
+            self._route_name="admin_overview"
+            return 200,queue.session(token).admin_overview()
+        if method=="GET":
+            audit=re.fullmatch(r"/v1/admin/audit/([0-9]{1,19})",path)
+            if audit:
+                self._route_name="admin_audit"
+                return 200,queue.session(token).audit_page(after=int(audit.group(1)))
         if path=="/v1/tasks":
             self._route_name="tasks"
             if method=="GET":

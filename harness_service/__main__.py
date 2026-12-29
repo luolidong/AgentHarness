@@ -80,7 +80,15 @@ def main(argv=None):
     rollback.add_argument("--plugin-id",required=True)
     rollback.add_argument("--from-version",required=True)
     rollback.add_argument("--to-version",required=True)
-    for command in (init,serve,worker,recover,revoke,upgrade,admission,guard,plugins,state,rollback):
+    binding=subs.add_parser("bind-identity",help="Host: bind an existing human principal to provider subject")
+    binding.add_argument("--tenant",required=True)
+    binding.add_argument("--actor",required=True)
+    binding.add_argument("--subject",required=True)
+    audit=subs.add_parser("audit-export",help="Tenant auditor: export one cursor page as JSON")
+    audit.add_argument("--token-file",type=Path,required=True)
+    audit.add_argument("--after",type=int,default=0)
+    audit.add_argument("--limit",type=int,default=100)
+    for command in (init,serve,worker,recover,revoke,upgrade,admission,guard,plugins,state,rollback,binding,audit):
         storage=command.add_mutually_exclusive_group(required=command is not init)
         if command is not init:
             storage.add_argument("--db",type=Path,help="Existing local SQLite database")
@@ -120,6 +128,13 @@ def main(argv=None):
             events=JsonEvents(sys.stderr)
         if args.command=="upgrade":
             print(json.dumps({"status":"upgraded","storage_version":CONTROL_STORAGE_VERSION}))
+        elif args.command=="bind-identity":
+            plane.bind_external_identity(args.tenant,args.actor,args.subject)
+            print(json.dumps({"status":"bound"}))
+        elif args.command=="audit-export":
+            with args.token_file.open("rb") as f:
+                raw=f.read(8193)
+            print(json.dumps(plane.session(raw.decode().strip()).audit_page(after=args.after,limit=args.limit)))
         elif args.command=="plugins":
             print(json.dumps(plane.plugin_inventory()))
         elif args.command=="plugin-state":

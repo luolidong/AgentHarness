@@ -1,5 +1,7 @@
 # H3b-3：跨节点 Graph checkpoint 与有界 PostgreSQL 连接池（v0.12.0）
 
+> 当前 v0.18.0 使用 schema v6；旧 v1–v5 按 [企业管理升级指南](enterprise-management.md) 离线升级，本文旧版 schema 描述为历史。
+
 > 当前 v0.16.0 受管存储为 schema v5，旧 v1–v4 必须按 [SDK 与 v5 离线升级指南](plugin-sdk.md) 升级；本文旧版 schema 描述为历史记录。
 
 目标是通用 Agent Harness 的共享执行基础设施，不绑定任何业务。Structured Agent 延续 H3b-2；新增受管、可租约接管的真实 Deep Agents / LangGraph 适配器 `deep-agents-relational`。原 `deep-agents` 本地 SQLite checkpoint 路线不变，不能开启自动接管。已有任务及 checkpoint **不会迁移、转换或重新绑定执行策略**。

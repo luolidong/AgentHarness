@@ -1,5 +1,7 @@
 # H3b-2：受 fencing 保护的自动恢复（v0.11.0）
 
+> 当前 v0.18.0 使用 schema v6；旧 v1–v5 按 [企业管理升级指南](enterprise-management.md) 离线升级，本文旧版 schema 描述为历史。
+
 > 当前 v0.16.0 受管存储为 schema v5，旧 v1–v4 必须按 [SDK 与 v5 离线升级指南](plugin-sdk.md) 升级；本文旧版 schema 描述为历史记录。
 
 目标：在可信 Host 及已有 SQLite/PostgreSQL 事务边界内，允许多个独立 Structured Agent Worker 领取任务、按数据库时钟续租，并在 Worker 中断时有界地自动恢复。量化/工单插件共用这套执行机制，不修改业务工具。不是通用 exactly-once 外部副作用引擎。

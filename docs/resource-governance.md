@@ -1,5 +1,7 @@
 # H3b-5 · 通用 Harness 资源治理（v0.14.0）
 
+> 当前 v0.18.0 使用 schema v6；旧 v1–v5 按 [企业管理升级指南](enterprise-management.md) 离线升级，本文旧版 schema 描述为历史。
+
 > 当前 v0.16.0 受管存储为 schema v5，旧 v1–v4 必须按 [SDK 与 v5 离线升级指南](plugin-sdk.md) 升级；本文旧版 schema 描述为历史记录。
 
 目标：在可信 Host 模型内，为任何 Agent/业务插件提供一致的跨租户并行、调度配额和模型路由保护。不改变插件接口、固定任务策略、审批绑定、执行 fencing 或业务风控。不需要真实模型服务、行情或交易账户。

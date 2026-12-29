@@ -55,9 +55,10 @@ class Deployment:
     profiles: tuple
     tenants: tuple
     principals: tuple
+    identity_verifier: object = None
 
     def open(self, db=None, *, backend=None, initialize=None, upgrade=False):
-        plane=ControlPlane(self.registry,db,backend=backend,initialize=initialize,upgrade=upgrade)
+        plane=ControlPlane(self.registry,db,backend=backend,initialize=initialize,upgrade=upgrade,identity_verifier=self.identity_verifier)
         return plane,RelationalTaskQueue(plane,self.profiles),self.catalog
 
     def provision(self,plane):
@@ -68,8 +69,13 @@ class Deployment:
             for tenant in self.tenants:
                 plane.provision_tenant(**tenant)
             for principal in self.principals:
-                token=plane.issue_principal(**principal)
-                tokens[principal["tenant"]+"."+principal["actor"]]=token
+                fields=dict(principal)
+                external=fields.pop("external_subject",None)
+                token=plane.issue_principal(**fields)
+                if external is not None:
+                    plane.bind_external_identity(fields["tenant"],fields["actor"],external)
+                else:
+                    tokens[fields["tenant"]+"."+fields["actor"]]=token
         return tokens
 
 
@@ -81,9 +87,16 @@ def load_deployment(path):
     def invalid_constant(_):
         raise ValueError("nonfinite deployment value")
     doc=json.loads(raw.decode("utf-8"),object_pairs_hook=_pairs,parse_constant=invalid_constant)
-    _keys(doc,{"version","plugins","routes","profiles","tenants","principals"},{"require_signed_plugins"})
+    _keys(doc,{"version","plugins","routes","profiles","tenants","principals"},{"require_signed_plugins","identity_provider"})
     if type(doc["version"]) is not int or doc["version"]!=1:
         raise ValueError("unsupported deployment version")
+    verifier=None
+    if "identity_provider" in doc:
+        from harness_service.identity import AccessTokenVerifier
+        idp=_keys(doc["identity_provider"],{"issuer","audience","keys"})
+        if not isinstance(idp["keys"],dict) or any(not isinstance(v,str) or not v for v in idp["keys"].values()):
+            raise ValueError("identity public key paths required")
+        verifier=AccessTokenVerifier(idp["issuer"],idp["audience"],{k:Path(path).parent/v for k,v in idp["keys"].items()})
     registry=PluginRegistry()
     refs=_list(doc["plugins"])
     strict=doc.get("require_signed_plugins",False)
@@ -133,7 +146,7 @@ def load_deployment(path):
     principals=[]
     roles={}
     for value in _list(doc["principals"],1000):
-        p=_keys(value,{"tenant","actor","role","grants"},{"ttl_seconds"})
+        p=_keys(value,{"tenant","actor","role","grants"},{"ttl_seconds","external_subject"})
         tenant,actor=_id(p["tenant"]),_id(p["actor"])
         role=p["role"]
         if tenant not in tenant_names or actor=="host" or role not in ROLES or (tenant,actor) in roles:
@@ -150,7 +163,13 @@ def load_deployment(path):
             if not isinstance(tools,list) or any(type(t) is not str or plugin.tool(t) is None for t in tools) or key in grants:
                 raise ValueError("invalid grant")
             grants[key]=tools
-        principals.append(dict(tenant=tenant,actor=actor,role=role,grants=grants,ttl_seconds=ttl))
+        principal=dict(tenant=tenant,actor=actor,role=role,grants=grants,ttl_seconds=ttl)
+        if "external_subject" in p:
+            from harness_service.identity import subject
+            if verifier is None or role=="worker":
+                raise ValueError("external identity requires provider and human role")
+            principal["external_subject"]=subject(p["external_subject"])
+        principals.append(principal)
     profiles=[]
     names=set()
     for value in _list(doc["profiles"]):
@@ -170,4 +189,4 @@ def load_deployment(path):
                 raise ValueError("profile requires assigned worker and reviewer identities")
         names.add(profile.name)
         profiles.append(profile)
-    return Deployment(registry,catalog,tuple(profiles),tuple(tenants),tuple(principals))
+    return Deployment(registry,catalog,tuple(profiles),tuple(tenants),tuple(principals),verifier)

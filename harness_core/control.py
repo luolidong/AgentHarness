@@ -20,7 +20,7 @@ from harness_core.store import RelationalTaskStore
 from harness_core.storage import SQLiteBackend
 from harness_core import fencing, checkpoints
 
-CONTROL_STORAGE_VERSION = 5
+CONTROL_STORAGE_VERSION = 6
 
 ROLES = {"requester", "worker", "reviewer", "auditor"}
 
@@ -54,21 +54,21 @@ class _ManagedStore(RelationalTaskStore):
                     raise ValueError("bootstrap managed storage first")
                 if tables:
                     raise ValueError("use a new database/schema; legacy storage cannot be silently converted")
-                db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=5))")
-                db.execute("INSERT INTO control_mode VALUES(5)")
+                db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=6))")
+                db.execute("INSERT INTO control_mode VALUES(6)")
             else:
                 version = db.execute("SELECT version FROM control_mode").fetchone()
-                if version is None or version["version"] not in (1,2,3,4,5):
+                if version is None or version["version"] not in (1,2,3,4,5,6):
                     raise ValueError("unknown control database version")
                 if version["version"]!=CONTROL_STORAGE_VERSION:
                     if not upgrade:
                         raise ValueError("offline managed storage upgrade required")
                     # Offline additive upgrade. Old binaries must be stopped
-                    # before opening v5; they reject this marker on restart.
-                    db.execute("CREATE TABLE control_mode_v5(version INTEGER PRIMARY KEY CHECK(version=5))")
-                    db.execute("INSERT INTO control_mode_v5 VALUES(5)")
+                    # before opening v6; they reject this marker on restart.
+                    db.execute("CREATE TABLE control_mode_v6(version INTEGER PRIMARY KEY CHECK(version=6))")
+                    db.execute("INSERT INTO control_mode_v6 VALUES(6)")
                     db.execute("DROP TABLE control_mode")
-                    db.execute("ALTER TABLE control_mode_v5 RENAME TO control_mode")
+                    db.execute("ALTER TABLE control_mode_v6 RENAME TO control_mode")
             self._create_schema(db)
 
     @contextmanager
@@ -97,7 +97,7 @@ class _Principal:
 
 class ControlPlane:
     """Trusted-host provisioning and a factory for scoped authenticated sessions."""
-    def __init__(self, registry, path=None, *, backend=None, initialize=None, upgrade=False):
+    def __init__(self, registry, path=None, *, backend=None, initialize=None, upgrade=False, identity_verifier=None):
         if (path is None) == (backend is None):
             raise ValueError("select exactly one storage path or backend")
         if backend is None:
@@ -107,6 +107,7 @@ class ControlPlane:
         if type(initialize) is not bool or type(upgrade) is not bool:
             raise ValueError("initialize and upgrade must be boolean")
         self._registry = registry
+        self._identity_verifier=identity_verifier
         self._store = _ManagedStore(backend,initialize=initialize,upgrade=upgrade)
         self._runtime = HarnessRuntime(registry, self._store)
         self.path = self._store.path
@@ -117,6 +118,10 @@ class ControlPlane:
                 tenant TEXT NOT NULL REFERENCES control_tenants(tenant), actor TEXT NOT NULL, role TEXT NOT NULL,
                 token_hash TEXT UNIQUE NOT NULL, grants TEXT NOT NULL, expires_at BIGINT NOT NULL,
                 revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(tenant,actor))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS control_external_identities(
+                issuer TEXT NOT NULL, subject TEXT NOT NULL, tenant TEXT NOT NULL, actor TEXT NOT NULL,
+                PRIMARY KEY(issuer,subject), UNIQUE(tenant,actor),
+                FOREIGN KEY(tenant,actor) REFERENCES control_principals(tenant,actor))""")
             db.execute("""CREATE TABLE IF NOT EXISTS control_assignments(
                 task_id TEXT PRIMARY KEY REFERENCES harness_tasks(id), tenant TEXT NOT NULL,
                 requester TEXT NOT NULL, worker TEXT NOT NULL, reviewer TEXT NOT NULL,
@@ -252,6 +257,25 @@ class ControlPlane:
             self._event(db, self._host(tenant), "issue_principal", "allowed", subject=actor)
         return token
 
+    def bind_external_identity(self,tenant,actor,subject):
+        """Host-only immutable subject binding, invalidate local bearer."""
+        _id(tenant);_id(actor)
+        if (self._identity_verifier is None or not isinstance(subject,str)
+            or not 1<=len(subject)<=255 or not subject.isprintable()):
+            raise ValueError("configured identity provider and valid subject required")
+        issuer=self._identity_verifier.issuer
+        with self._store._tx(require_exclusive=True) as db:
+            principal=self._actor(db,tenant,actor)
+            if principal.role=="worker":
+                raise ValueError("external human identity cannot be a worker")
+            if db.execute("SELECT 1 FROM control_external_identities WHERE (issuer=? AND subject=?) OR (tenant=? AND actor=?)",
+                          (issuer,subject,tenant,actor)).fetchone():
+                raise ValueError("external identity already bound")
+            db.execute("INSERT INTO control_external_identities VALUES(?,?,?,?)",(issuer,subject,tenant,actor))
+            db.execute("UPDATE control_principals SET token_hash=? WHERE tenant=? AND actor=?",
+                       (_digest(secrets.token_urlsafe(32)),tenant,actor))
+            self._event(db,self._host(tenant),"bind_external_identity","allowed",subject=actor)
+
     def revoke_principal(self, tenant, actor):
         _id(tenant)
         _id(actor)
@@ -293,15 +317,25 @@ class ControlPlane:
                                           (tenant, actor)).fetchone())
 
     def _authenticate(self, db, token, *, bind=False):
-        if not isinstance(token, str) or not 1 <= len(token) <= 256:
+        if not isinstance(token,str) or not 1<=len(token)<=8192:
             raise PermissionError("identity unavailable")
-        row=db.execute("SELECT * FROM control_principals WHERE token_hash=?",(_digest(token),)).fetchone()
+        expires=None
+        if "." in token:
+            if self._identity_verifier is None:
+                raise PermissionError("identity unavailable")
+            issuer,subject,expires=self._identity_verifier.verify(token)
+            row=db.execute("""SELECT p.* FROM control_external_identities e JOIN control_principals p
+                ON p.tenant=e.tenant AND p.actor=e.actor WHERE e.issuer=? AND e.subject=?""",(issuer,subject)).fetchone()
+        elif len(token)<=256:
+            row=db.execute("SELECT * FROM control_principals WHERE token_hash=?",(_digest(token),)).fetchone()
+        else:
+            raise PermissionError("identity unavailable")
         principal=self._principal(row)
         if bind:
-            # The shared schema lock excludes Host changes to principal rows.
-            # Revalidate expiry after waiting, against the same immutable row.
-            if db.bind_tenant(principal.tenant):
-                principal=self._principal(row)
+            db.bind_tenant(principal.tenant)
+            principal=self._principal(row)
+        if expires is not None and expires<=time.time():
+            raise PermissionError("identity unavailable")
         return principal
 
     @staticmethod
@@ -342,7 +376,8 @@ class ControlPlane:
                 result = fn(db, p)
                 # A direct tool exception that consumed its budget must commit.
                 outcome = "failed" if isinstance(result, _ToolFailure) else "allowed"
-                self._event(db, p, action, outcome, task_id)
+                if action!="audit_page":
+                    self._event(db, p, action, outcome, task_id)
         except (PermissionError, ValueError, KeyError, RuntimeError):
             # Do not log credentials, arguments, exceptions, or foreign task IDs.
             with self._store._tx() as db:
@@ -383,6 +418,33 @@ class ManagedRuntime:
                 raise PermissionError("execution fence requires worker identity")
             return fn(db, p, task, assignment)
         return self._op(action, operation, task_id)
+
+    def admin_overview(self):
+        """Tenant auditor sees identities and own grants, never credentials."""
+        def read(db,p):
+            self._plane._role(p,"auditor")
+            rows=db.execute("""SELECT p.actor,p.role,p.revoked,p.expires_at,
+                CASE WHEN e.actor IS NULL THEN 0 ELSE 1 END AS external
+                FROM control_principals p LEFT JOIN control_external_identities e
+                ON e.tenant=p.tenant AND e.actor=p.actor WHERE p.tenant=? ORDER BY p.actor LIMIT 1000""",
+                (p.tenant,)).fetchall()
+            plugins=[]
+            for grant in p.grants:
+                row=db.execute("SELECT state FROM control_plugin_versions WHERE plugin_id=? AND version=?",
+                               (grant["plugin_id"],grant["version"])).fetchone()
+                plugins.append({**grant,"state":row["state"] if row else "unavailable"})
+            return {"tenant":p.tenant,"actor":p.actor,"role":p.role,"principals":[dict(r) for r in rows],"plugins":plugins}
+        return self._op("admin_overview",read)
+
+    def audit_page(self,*,after=0,limit=100):
+        _bounded_int(after,0,2**63-1);_bounded_int(limit,1,100)
+        def read(db,p):
+            self._plane._role(p,"auditor")
+            rows=db.execute("""SELECT sequence,actor,role,action,outcome,task_id,at FROM control_audit
+                WHERE tenant=? AND sequence>? ORDER BY sequence LIMIT ?""",(p.tenant,after,limit)).fetchall()
+            events=[dict(r) for r in rows]
+            return {"events":events,"next_cursor":events[-1]["sequence"] if events else after}
+        return self._op("audit_page",read)
 
     def create_task(self, *, worker, reviewer, **spec):
         def create(db, p):

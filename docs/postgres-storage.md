@@ -1,5 +1,7 @@
 # H3b-1：可替换关系型持久化（v0.10.0）
 
+> 当前 v0.18.0 使用 schema v6；旧 v1–v5 按 [企业管理升级指南](enterprise-management.md) 离线升级，本文旧版 schema 描述为历史。
+
 > 当前 v0.16.0 受管存储为 schema v5，旧 v1–v4 必须按 [SDK 与 v5 离线升级指南](plugin-sdk.md) 升级；本文旧版 schema 描述为历史记录。
 
 当前 v0.14.0 的受管 v1/v2/v3 schema 须停旧 API/Worker/Host、备份并 [显式 upgrade 至 v4](resource-governance.md)。

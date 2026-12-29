@@ -8,7 +8,7 @@ _WORKER_EVENTS={"worker_claimed","worker_settled","worker_failed","worker_lease_
                 "worker_storage_backoff"}
 _QUEUE_STATES={"ready","claimed","parked","blocked","done"}
 _HTTP_ROUTES={"livez","readyz","healthz","tasks","metrics","operations","task",
-              "pending","execution","result","review","cancel","retry","unmatched","busy"}
+              "pending","execution","result","review","cancel","retry","unmatched","busy","admin_console","admin_overview","admin_audit"}
 
 
 def _identifier(value):

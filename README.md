@@ -2,7 +2,7 @@
 
 **以通用企业级 Agent Harness 为产品，以量化研究为参考业务插件。** 框架不依赖量化领域；业务、模型与持久化实现通过明确的边界组合，不在 Runtime 内编写业务分支。
 
-当前版本：`0.17.0`（H3b-8 签名插件制品、Linux 独立执行进程、资源边界与版本回退）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
+当前版本：`0.18.0`（H3b-9 外部身份令牌、租户管理、密钥引用与审计导出）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
 
 ## 通用能力
 
@@ -14,13 +14,22 @@
 - 量化研究、离线工单分析、知识目录三个插件共用同一 Runtime 与受管控制平面。
 - H1 受管模式：持久化身份/租户、四类角色、版本和工具级授权、任务分配、独立审批、凭证过期/撤销、租户任务限额、身份审计。
 
+## H3b-9：企业身份与租户管理
+
+- Host 固定 HTTPS issuer、audience、Ed25519 公钥，验证短期 access token；固定外部 subject 到本地租户/角色/精确工具授权。角色不来自 token，撤销立即生效。既有 opaque bearer 兼容。
+- 只读 auditor 管理 API 及同源浏览器控制台 `/admin`：租户身份状态、已授权插件、任务运行计数、分页审计。Host 运维写操作仍使用独占事务 CLI。
+- 模型路由支持命名文件密钥引用，审计可按游标导出到外部收集器；无密钥值进入配置或接口。
+- **受管存储 schema v6**：v1–v5 必须停旧进程、备份并显式离线升级。无身份供应商时仍支持旧 local 模式。
+
+[企业身份、密钥引用、管理控制台和 v6 升级指南](docs/enterprise-management.md)。当前是静态公钥 access-token 接入参考实现，不含浏览器 OIDC 授权码登录、自动 JWKS 轮换或生产外部 IAM/密钥服务联调；审计导出不等于不可篡改存储。
+
 ## H3b-8：签名插件与隔离执行
 
 - 独立纯 Python 插件 ZIP、Ed25519 签名描述符，Host 固定可信公钥；签名、ZIP 摘要与契约不匹配时拒绝加载。
 - 签名描述符摘要（包括制品 SHA-256、工厂引用和契约）参与任务版本 pin，旧任务不能静默替换同版本实现。
 - 新 opt-in Linux 子进程适配器：工厂、上下文校验、工具与摘要均在新进程执行，限制 CPU、地址空间、文件输出、描述符与总运行时间，关闭继承的环境和 FD；异常不泄漏数据，失败工具预算不重复消费。
 - Host 原子版本准入切换：把当前版本设为 draining、保留存量任务，同时启用目标版本，不自动迁移任务或授权。
-- `require_signed_plugins: true` 可以拒绝旧的未签名工厂注册；兼容已有可信模式，schema 保持 v5。
+- `require_signed_plugins: true` 可以拒绝旧的未签名工厂注册；兼容已有可信模式，该阶段 schema 为 v5，当前为 v6。
 
 详见 [签名制品、独立进程及版本回退](docs/signed-plugins.md)。签名和进程边界不等于沙箱；签名模式仍只允许经审核的可信发布者，不提供文件系统/网络/UID 隔离、任意第三方代码运行或外部副作用。
 
@@ -30,7 +39,7 @@
 - `harness_sdk` 提供独立脚手架、严格版本化 JSON manifest、SKILL.md 和离线契约验收；兼容旧 factory 注册方式。
 - 第三个独立业务 `knowledge` 仅分析固定知识目录元数据，无需量化或模型 SDK。
 - 按插件精确版本持久化 enabled/draining/disabled；停止新任务、保留存量审批与结果、不强制卸载 Python 代码。仅 Host CLI 可以改状态。
-- **受管存储 schema v5**：旧 v1–v4 必须停止所有旧进程、备份并显式离线升级；不可混跑。
+- **历史受管存储 schema v5**：当前 v0.18 旧 v1–v5 必须停止所有旧进程、备份并显式离线升级；不可混跑。
 
 ```bash
 python -m harness_sdk scaffold /tmp/inventory --plugin-id inventory
@@ -45,7 +54,7 @@ python -m harness_sdk check harness_plugins/knowledge/manifest.json --fixture ha
 - 可选 `HTTPJsonProvider`：标准库、Host 固定模型路由、HTTPS 证书校验、连接/读取超时、可终止本地子进程的总截止、响应大小约束；不隐式重试或跟随重定向。
 - Structured Agent 的 leased Worker 在续租失败时取消支持取消的本地模型传输。远端已开始执行的请求可能仍计费；不保证远端取消，不把未知调用记成零成本。现有 Deep Agents adapter 继续使用其自身 SDK 网络语义。
 - 将一次模型上下文读取合为同租户 scoped 事务，避免在执行热路径扫描完整模型 trace；预留和结算仍分别校验权限及 fencing。
-- 在独立合成部署中使用 SQLite backup API 或 PostgreSQL `pg_dump` / `pg_restore` 恢复两个业务的审批、配额、执行账本。该阶段保持 schema v4；当前 v0.17 使用 v5。
+- 在独立合成部署中使用 SQLite backup API 或 PostgreSQL `pg_dump` / `pg_restore` 恢复两个业务的审批、配额、执行账本。该阶段保持 schema v4；当前 v0.18 使用 v6。
 
 ```bash
 python -m examples.recovery_drill
@@ -58,7 +67,7 @@ python -m examples.recovery_drill
 - PostgreSQL 受管操作共享 schema advisory lock，并对认证身份所属租户取得独占行锁；Host 管理与迁移保留 schema 独占锁。同租户权限、审批、预算、租约、图状态仍原子。
 - Host 持久化配置全局及单租户 active-claim 配额，跨 API/Worker 进程生效；降低限额只停止新领取，不撤销已领取任务。
 - 按租户/模型路由持久化 60 秒模型预约限流、滑动失败窗口熔断及软完成截止时间；迟到响应不进入 Agent 状态，实际报告 token 仍记账。默认均关闭；不自动重放或切换路由。
-- **历史 schema v4**：当前 v0.17 的既有 v1–v4 部署必须停止全部旧 API/Worker/Host、备份并使用 `upgrade --confirmed-stopped`，不允许滚动混跑版本。
+- **历史 schema v4**：当前 v0.18 的既有 v1–v5 部署必须停止全部旧 API/Worker/Host、备份并使用 `upgrade --confirmed-stopped`，不允许滚动混跑版本。
 
 ```bash
 python -m harness_service upgrade --db .qh/service/db/harness.sqlite --confirmed-stopped
