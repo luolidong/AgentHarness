@@ -34,3 +34,5 @@
 - RC2 演练仅允许自行新建的两个 loopback PG 实例，不接受已有数据目录/DSN；确认旧主真正停止才允许手动提升；仅对只读健康探测重试，不重放写事务。单机同步复制不构成生产 HA 证明。连续验收使用同一部署、单调时钟与真实任务轮次，时长不足或子进程退出不得判为通过；短测不得宣称 24h 通过。
 
 - 文档按用途维护：根 README 仅保留产品定位、快速入口、架构概览和版本边界；专题分别进入 docs/architecture、plugins、deployment、releases、examples。历史开发计划进入 archive，面试学习独立保留在 interview。新增或移动文档更新 docs/README 和对应目录索引，验证仓库内相对链接；版本变更同步版本入口、路线图与当前 schema 提示，不在 README 重复各阶段开发日志。
+
+- RC3 第一步：restricted 签名插件仅非 root Linux Host，bubblewrap + libseccomp 先于所有制品回调启用；不挂载部署数据或凭证、禁止新 socket 与派生进程、禁止隐式回退。require_restricted_plugins 必须同时要求 signed-only 且在任何工厂之前验证全部注册项；restricted-v1 进入持久 artifact_hash，同版本禁止模式替换。仍仅可信发布者，不宣称任意不可信代码安全或完整 OS 沙箱。

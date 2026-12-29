@@ -73,6 +73,18 @@ def plugin():
         with self.assertRaises(ValueError):
             self.load()
 
+    def test_restricted_mode_fails_closed_when_launcher_missing(self):
+        self.artifact();self.sign()
+        with patch("harness_sdk._restricted.command",side_effect=RuntimeError("launcher unavailable")):
+            with self.assertRaises(RuntimeError):
+                self.load(sandbox="restricted")
+
+    def test_invalid_sandbox_mode_rejected(self):
+        from harness_sdk.signed import ExecutionLimits
+        for invalid in ("auto",True,None):
+            with self.assertRaises(ValueError):
+                ExecutionLimits(sandbox=invalid)
+
     def test_signature_tamper_wrong_key_and_invalid_archive(self):
         self.artifact();self.sign()
         data=self.signature.read_bytes()
@@ -171,6 +183,26 @@ def plugin():
         self.manifest.write_text(json.dumps(manifest))
         self.sign();second=self.load()
         self.assertNotEqual(first.manifest_hash,second.manifest_hash)
+
+    def test_restricted_deployment_requires_every_bundle_before_loading(self):
+        from harness_service.config import load_deployment
+        config=json.loads(Path("examples/deployment.support.json").read_text())
+        config["require_restricted_plugins"]=True
+        path=self.root/"deployment.json"
+        path.write_text(json.dumps(config))
+        with self.assertRaisesRegex(ValueError,"signed-only"):
+            load_deployment(path)
+        config["require_signed_plugins"]=True
+        config["plugins"]=[
+            {"signed_bundle":{"archive":"one","descriptor":"one","signature":"one",
+                              "public_key":"one","limits":{"sandbox":"restricted"}}},
+            {"signed_bundle":{"archive":"two","descriptor":"two","signature":"two",
+                              "public_key":"two"}}]
+        path.write_text(json.dumps(config))
+        with patch("harness_sdk.signed.load_signed_plugin") as load:
+            with self.assertRaisesRegex(ValueError,"restricted"):
+                load_deployment(path)
+            load.assert_not_called()
 
     def test_strict_deployment_refuses_unsigned_before_import(self):
         from harness_service.config import load_deployment

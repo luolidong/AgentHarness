@@ -43,6 +43,7 @@ flowchart LR
 
 - **Plugin** 是业务发布单元，包含 Skill、Tool、Subagent。
 - **Host** 配置模型与业务插件、权限、执行策略；工具只能在授权和审批范围内只读执行。
+- 可选 [Linux 受限插件执行](docs/plugins/restricted-execution.md)，只运行可信签名插件。
 - 外部写入须走独立 [Action 通道](docs/plugins/controlled-actions.md)，默认禁用。
 
 ## 4. 其他资料

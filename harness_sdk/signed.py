@@ -2,7 +2,8 @@
 
 A signature authorizes code provenance, not safety. Linux resource limits,
 closed descriptors and a minimal environment are defense in depth, not an
-OS filesystem/network/UID sandbox. No third-party/native dependencies allowed.
+OS filesystem/network/UID sandbox. Optional restricted mode adds Linux
+namespace isolation and seccomp; it still requires trusted signed code.
 """
 from dataclasses import dataclass
 import hashlib
@@ -34,8 +35,11 @@ class ExecutionLimits:
     wall_seconds: int=5
     cpu_seconds: int=2
     memory_mb: int=256
+    sandbox: str="process"
 
     def __post_init__(self):
+        if self.sandbox not in ("process","restricted"):
+            raise ValueError("invalid plugin sandbox mode")
         for value,lo,hi in ((self.wall_seconds,1,30),(self.cpu_seconds,1,10),(self.memory_mb,64,1024)):
             if type(value) is not int or not lo<=value<=hi:
                 raise ValueError("invalid plugin execution limit")
@@ -191,11 +195,18 @@ class _Executor:
             artifact=root/"artifact.zip";artifact.write_bytes(self.raw)
             input_file=root/"request";input_file.write_bytes(wire)
             output=root/"result"
-            with input_file.open("rb") as inp, output.open("wb") as out:
+            with input_file.open("rb") as inp, output.open("wb") as out, tempfile.TemporaryFile() as filter_file:
+                argv=[sys.executable,"-I","-S","-B",str(runner),str(artifact)]
+                pass_fds=()
+                if self.limits.sandbox=="restricted":
+                    from harness_sdk._restricted import command,export_filter
+                    export_filter(filter_file.fileno())
+                    argv=command(root,artifact,filter_file.fileno())
+                    pass_fds=(filter_file.fileno(),)
                 try:
-                    proc=subprocess.Popen([sys.executable,"-I","-S","-B",str(runner),str(artifact)],
+                    proc=subprocess.Popen(argv,
                         cwd=root,env={"PATH":os.defpath,"LANG":"C","HOME":str(root),"TMPDIR":str(root)},
-                        stdin=inp,stdout=out,stderr=subprocess.DEVNULL,close_fds=True,start_new_session=True)
+                        stdin=inp,stdout=out,stderr=subprocess.DEVNULL,close_fds=True,pass_fds=pass_fds,start_new_session=True)
                 except OSError:
                     raise RuntimeError("isolated plugin launch failed") from None
                 try:
@@ -270,4 +281,9 @@ def load_signed_plugin(archive,descriptor,signature,public_key, *, limits=Execut
         raise ValueError("signed plugin manifest mismatch")
     from dataclasses import replace
     # Bind both ZIP bytes and the signed factory reference/contract to tasks.
-    return replace(plugin,artifact_hash=hashlib.sha256(encode(value,65536).encode()).hexdigest())
+    pin=encode(value,65536).encode()
+    if limits.sandbox=="restricted":
+        # Persist the execution security profile in the existing artifact hash;
+        # a later Host cannot silently reopen the same version as process-only.
+        pin=b"agentharness-restricted-v1\x00"+pin
+    return replace(plugin,artifact_hash=hashlib.sha256(pin).hexdigest())

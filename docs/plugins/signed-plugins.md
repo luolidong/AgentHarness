@@ -4,6 +4,8 @@
 
 > **版本说明：** 当前候选版本为 1.0.0rc2，受管 schema v7。本文保留相应里程碑的设计、契约与操作细节；旧 schema 升级命令仅供历史参考。升级已有 v1–v6 数据库请统一遵循 [schema v7 离线升级指南](controlled-actions.md#6-schema-v7-离线升级)。
 
+后续 RC3 增加可选 [Linux 受限执行](restricted-execution.md)，本文原 process 模式保持兼容。
+
 本阶段给通用 Harness 的 Plugin SDK 增加可验证交付和独立进程执行，不在核心增加任何领域分支。Plugin 仍是业务发布单元，Skill、Tool、Subagent 仍是能力描述。原有受管审批、工具预算、模型预算与任务持久化不变。
 
 ## 信任模型与依赖

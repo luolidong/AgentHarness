@@ -30,6 +30,7 @@ def main(argv=None):
     for name in ("archive","descriptor","signature","public_key"):
         signed.add_argument(name)
     signed.add_argument("--fixture",required=True)
+    signed.add_argument("--restricted",action="store_true",help="Require Linux restricted execution")
     args=parser.parse_args(argv)
     try:
         if args.command=="scaffold":
@@ -45,8 +46,9 @@ def main(argv=None):
             sign_bundle(args.archive,args.manifest,args.private_key,args.descriptor,args.signature)
             result={"status":"signed"}
         elif args.command=="check-signed":
-            from harness_sdk.signed import load_signed_plugin
-            plugin=load_signed_plugin(args.archive,args.descriptor,args.signature,args.public_key)
+            from harness_sdk.signed import load_signed_plugin,ExecutionLimits
+            plugin=load_signed_plugin(args.archive,args.descriptor,args.signature,args.public_key,
+                limits=ExecutionLimits(sandbox="restricted" if args.restricted else "process"))
             result=verify_fixture(plugin,read_json(args.fixture))
         else:
             result=verify_fixture(load_plugin(args.manifest),read_json(args.fixture))

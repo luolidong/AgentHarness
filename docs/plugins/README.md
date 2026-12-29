@@ -30,6 +30,7 @@
 
 - [Plugin SDK：脚手架、Manifest、契约测试、版本生命周期](plugin-sdk.md)
 - [签名制品、独立进程执行及版本回退](signed-plugins.md)
+- [Linux 受限执行（RC3）](restricted-execution.md)
 - [受控 Action：审批、Outbox、对账、补偿、schema v7 升级](controlled-actions.md)
 - [部署清单和业务独立装载](../deployment/service-platform.md)
 - [三类参考业务](../examples/README.md)

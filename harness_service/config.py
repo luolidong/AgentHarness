@@ -103,7 +103,7 @@ def load_deployment(path):
     def invalid_constant(_):
         raise ValueError("nonfinite deployment value")
     doc=json.loads(raw.decode("utf-8"),object_pairs_hook=_pairs,parse_constant=invalid_constant)
-    _keys(doc,{"version","plugins","routes","profiles","tenants","principals"},{"require_signed_plugins","identity_provider","actions"})
+    _keys(doc,{"version","plugins","routes","profiles","tenants","principals"},{"require_signed_plugins","require_restricted_plugins","identity_provider","actions"})
     if type(doc["version"]) is not int or doc["version"]!=1:
         raise ValueError("unsupported deployment version")
     verifier=None
@@ -118,6 +118,16 @@ def load_deployment(path):
     strict=doc.get("require_signed_plugins",False)
     if type(strict) is not bool:
         raise ValueError("require_signed_plugins must be boolean")
+    restricted=doc.get("require_restricted_plugins",False)
+    if type(restricted) is not bool or restricted and not strict:
+        raise ValueError("restricted plugins require signed-only deployment")
+    if restricted:
+        for ref in refs:
+            if (not isinstance(ref,dict) or set(ref)!={"signed_bundle"}
+                    or not isinstance(ref["signed_bundle"],dict)
+                    or not isinstance(ref["signed_bundle"].get("limits"),dict)
+                    or ref["signed_bundle"]["limits"].get("sandbox")!="restricted"):
+                raise ValueError("restricted plugin execution required")
     if strict and "actions" in doc:
         raise ValueError("signed-only deploy cannot load trusted local action factories")
     if strict and any(not isinstance(ref,dict) or set(ref)!={"signed_bundle"} for ref in refs):
@@ -132,7 +142,7 @@ def load_deployment(path):
                     raise ValueError("signed bundle path required")
                 paths.append(Path(path).parent/bundle[key])
             limits=bundle.get("limits",{})
-            _keys(limits,set(),{"wall_seconds","cpu_seconds","memory_mb"})
+            _keys(limits,set(),{"wall_seconds","cpu_seconds","memory_mb","sandbox"})
             registry.register(load_signed_plugin(*paths,limits=ExecutionLimits(**limits)))
         elif isinstance(ref,dict):
             from harness_sdk import load_plugin
