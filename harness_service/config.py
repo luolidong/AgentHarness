@@ -81,12 +81,29 @@ def load_deployment(path):
     def invalid_constant(_):
         raise ValueError("nonfinite deployment value")
     doc=json.loads(raw.decode("utf-8"),object_pairs_hook=_pairs,parse_constant=invalid_constant)
-    _keys(doc,{"version","plugins","routes","profiles","tenants","principals"})
+    _keys(doc,{"version","plugins","routes","profiles","tenants","principals"},{"require_signed_plugins"})
     if type(doc["version"]) is not int or doc["version"]!=1:
         raise ValueError("unsupported deployment version")
     registry=PluginRegistry()
-    for ref in _list(doc["plugins"]):
-        if isinstance(ref,dict):
+    refs=_list(doc["plugins"])
+    strict=doc.get("require_signed_plugins",False)
+    if type(strict) is not bool:
+        raise ValueError("require_signed_plugins must be boolean")
+    if strict and any(not isinstance(ref,dict) or set(ref)!={"signed_bundle"} for ref in refs):
+        raise ValueError("signed plugins required")
+    for ref in refs:
+        if isinstance(ref,dict) and set(ref)=={"signed_bundle"}:
+            from harness_sdk.signed import ExecutionLimits,load_signed_plugin
+            bundle=_keys(ref["signed_bundle"],{"archive","descriptor","signature","public_key"},{"limits"})
+            paths=[]
+            for key in ("archive","descriptor","signature","public_key"):
+                if not isinstance(bundle[key],str) or not bundle[key]:
+                    raise ValueError("signed bundle path required")
+                paths.append(Path(path).parent/bundle[key])
+            limits=bundle.get("limits",{})
+            _keys(limits,set(),{"wall_seconds","cpu_seconds","memory_mb"})
+            registry.register(load_signed_plugin(*paths,limits=ExecutionLimits(**limits)))
+        elif isinstance(ref,dict):
             from harness_sdk import load_plugin
             value=_keys(ref,{"manifest"})["manifest"]
             if not isinstance(value,str) or not value:

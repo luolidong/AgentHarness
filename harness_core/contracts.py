@@ -178,12 +178,16 @@ class PluginSpec:
     subagents: tuple[SubagentSpec, ...] = ()
     api_version: str = API_VERSION
     instructions: str = "Complete the authorized task accurately."
+    artifact_hash: str | None = None
 
     def __post_init__(self):
         _name(self.plugin_id)
         _version(self.version)
         _text(self.description, 2000)
         _text(self.instructions)
+        if self.artifact_hash is not None and (not isinstance(self.artifact_hash,str)
+            or not re.fullmatch("[0-9a-f]{64}",self.artifact_hash)):
+            raise ValueError("invalid plugin artifact hash")
         if self.api_version != API_VERSION:
             raise ValueError("unsupported plugin API version")
         for name, typ, maximum in (("tools", ToolSpec, 32), ("skills", SkillSpec, 16),
@@ -205,11 +209,14 @@ class PluginSpec:
 
     @property
     def manifest_hash(self):
-        return fingerprint(encode({"plugin_id": self.plugin_id, "version": self.version,
+        payload={"plugin_id": self.plugin_id, "version": self.version,
             "api_version": self.api_version, "description": self.description,
             "instructions": self.instructions, "tools": [t.payload() for t in self.tools],
             "skills": [s.payload() for s in self.skills],
-            "subagents": [s.payload() for s in self.subagents]}))
+            "subagents": [s.payload() for s in self.subagents]}
+        if self.artifact_hash is not None:
+            payload["artifact_hash"]=self.artifact_hash
+        return fingerprint(encode(payload))
 
     def tool(self, name):
         return next((t for t in self.tools if t.name == name), None)

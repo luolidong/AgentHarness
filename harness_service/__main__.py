@@ -76,7 +76,11 @@ def main(argv=None):
     state.add_argument("--plugin-id",required=True)
     state.add_argument("--version",required=True)
     state.add_argument("--state",required=True,choices=("enabled","draining","disabled"))
-    for command in (init,serve,worker,recover,revoke,upgrade,admission,guard,plugins,state):
+    rollback=subs.add_parser("plugin-rollback",help="Host: atomically switch version admission")
+    rollback.add_argument("--plugin-id",required=True)
+    rollback.add_argument("--from-version",required=True)
+    rollback.add_argument("--to-version",required=True)
+    for command in (init,serve,worker,recover,revoke,upgrade,admission,guard,plugins,state,rollback):
         storage=command.add_mutually_exclusive_group(required=command is not init)
         if command is not init:
             storage.add_argument("--db",type=Path,help="Existing local SQLite database")
@@ -121,6 +125,9 @@ def main(argv=None):
         elif args.command=="plugin-state":
             plane.set_plugin_state(args.plugin_id,args.version,args.state)
             print(json.dumps({"status":"configured","state":args.state}))
+        elif args.command=="plugin-rollback":
+            plane.rollback_plugin(args.plugin_id,args.from_version,args.to_version)
+            print(json.dumps({"status":"configured","from_state":"draining","to_state":"enabled"}))
         elif args.command=="admission":
             print(json.dumps(queue.configure_admission(args.max_claimed,tenant=args.tenant)))
         elif args.command=="route-guard":

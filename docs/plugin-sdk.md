@@ -1,5 +1,7 @@
 # H3b-7：通用 Plugin SDK（v0.16.0）
 
+> v0.17.0 新增可选 [Ed25519 签名与 Linux 独立进程执行](signed-plugins.md)，本文描述旧的可信进程内模式；schema 仍为 v5。
+
 ## 能力边界
 
 | 扩展点 | 职责 | 归属 |
@@ -97,5 +99,5 @@ python -m harness_service upgrade --db .qh/service/db/harness.sqlite --confirmed
 
 ## 仍待建设
 
-插件制品签名、独立进程及资源隔离、可撤销安装信任、外部副作用协议、真实负载/HA、
+完整文件系统/网络/UID 隔离、可撤销安装信任、外部副作用协议、真实负载/HA、
 企业 IAM 与外部审计。当前不提供不可信插件市场或热卸载；三个业务均为只读离线示例。

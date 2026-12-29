@@ -187,6 +187,21 @@ class ControlPlane:
                        (state,plugin_id,version))
             self._event(db,None,"plugin_state_changed","allowed",subject=f"{plugin_id}@{version}:{state}")
 
+    def rollback_plugin(self, plugin_id, current_version, target_version):
+        """Atomic Host version admission switch; never migrate pinned tasks."""
+        if current_version==target_version:
+            raise ValueError("distinct rollback versions required")
+        with self._store._tx(require_exclusive=True) as db:
+            current=self._require_plugin_catalog(db,plugin_id,current_version)
+            target=self._require_plugin_catalog(db,plugin_id,target_version)
+            if current["state"]!="enabled" or target["state"] not in ("draining","disabled"):
+                raise ValueError("rollback requires enabled source and inactive target")
+            db.execute("UPDATE control_plugin_versions SET state='draining' WHERE plugin_id=? AND version=?",
+                       (plugin_id,current_version))
+            db.execute("UPDATE control_plugin_versions SET state='enabled' WHERE plugin_id=? AND version=?",
+                       (plugin_id,target_version))
+            self._event(db,None,"plugin_rollback","allowed",subject=f"{plugin_id}:{current_version}->{target_version}")
+
     @staticmethod
     def _event(db, principal, action, outcome, task_id=None, *, subject=None, binding=None):
         tenant, actor, role = (principal.tenant, principal.actor, principal.role) if principal else (None, None, None)

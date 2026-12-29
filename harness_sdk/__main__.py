@@ -16,12 +16,38 @@ def main(argv=None):
     check=sub.add_parser("check")
     check.add_argument("manifest")
     check.add_argument("--fixture",required=True)
+    pack=sub.add_parser("pack",help="Package a standalone pure-Python plugin")
+    pack.add_argument("package")
+    pack.add_argument("manifest")
+    pack.add_argument("archive")
+    sign=sub.add_parser("sign",help="Sign a bundle descriptor offline with an Ed25519 private key")
+    sign.add_argument("archive")
+    sign.add_argument("manifest")
+    sign.add_argument("private_key")
+    sign.add_argument("descriptor")
+    sign.add_argument("signature")
+    signed=sub.add_parser("check-signed",help="Verify signature and run contract fixtures in isolated processes")
+    for name in ("archive","descriptor","signature","public_key"):
+        signed.add_argument(name)
+    signed.add_argument("--fixture",required=True)
     args=parser.parse_args(argv)
     try:
         if args.command=="scaffold":
             result={"manifest":str(scaffold(args.directory,args.plugin_id))}
         elif args.command=="describe":
             result=describe(from_factory(args.factory),args.factory)
+        elif args.command=="pack":
+            from harness_sdk.signed import pack_bundle
+            pack_bundle(args.package,args.manifest,args.archive)
+            result={"status":"packed"}
+        elif args.command=="sign":
+            from harness_sdk.signed import sign_bundle
+            sign_bundle(args.archive,args.manifest,args.private_key,args.descriptor,args.signature)
+            result={"status":"signed"}
+        elif args.command=="check-signed":
+            from harness_sdk.signed import load_signed_plugin
+            plugin=load_signed_plugin(args.archive,args.descriptor,args.signature,args.public_key)
+            result=verify_fixture(plugin,read_json(args.fixture))
         else:
             result=verify_fixture(load_plugin(args.manifest),read_json(args.fixture))
         print(json.dumps(result))

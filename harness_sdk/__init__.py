@@ -66,8 +66,7 @@ def describe(plugin, factory):
             "api_version":plugin.api_version,"factory":factory,"manifest_hash":plugin.manifest_hash}
 
 
-def load_plugin(path):
-    manifest=read_json(path,65536)
+def _validate_manifest(manifest):
     if (not isinstance(manifest,dict) or set(manifest)!={"version","plugin_id","plugin_version",
         "api_version","factory","manifest_hash"} or type(manifest["version"]) is not int or manifest["version"]!=1):
         raise ValueError("invalid plugin manifest")
@@ -78,6 +77,12 @@ def load_plugin(path):
     digest=manifest["manifest_hash"]
     if not isinstance(digest,str) or not re.fullmatch("[0-9a-f]{64}",digest):
         raise ValueError("invalid manifest hash")
+    _factory_ref(manifest["factory"])
+    return manifest
+
+
+def load_plugin(path):
+    manifest=_validate_manifest(read_json(path,65536))
     plugin=from_factory(manifest["factory"])
     if describe(plugin,manifest["factory"])!=manifest:
         raise ValueError("plugin manifest mismatch")
@@ -187,7 +192,7 @@ build-backend = "setuptools.build_meta"
 name = "{plugin_id}-harness-plugin"
 version = "1.0.0"
 requires-python = ">=3.11"
-dependencies = ["quant-harness>=0.16,<0.17"]
+dependencies = ["quant-harness>=0.17,<0.18"]
 
 [tool.setuptools.package-data]
 "{package}" = ["skills/*/SKILL.md"]
