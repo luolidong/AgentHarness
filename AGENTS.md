@@ -28,3 +28,5 @@
 
 
 - H4 schema v7 停旧进程显式离线升级；默认 Action 不启用。Action policy 精确版本且持久不可变、独立 requester/reviewer/worker，全部风险级别须审批。事务 outbox 先持久领取再调用；租约过期/不确定外部结果绝不重新 ready，禁止 adapter 隐式重试；Host 停旧执行器后只读查原 key 正向收据，未知不解封。补偿独立审批、复制原参数、绑定 parent，不允许自动回滚或真实交易。Action factory 仅可信 Host，签名专用部署拒绝未签名 Action；不宣称 exactly-once 或远端强制取消。恢复旧备份前隔离旧执行器，Action 保持禁用并先完成外部对账。
+
+- RC1 保留 schema v7，不混淆候选包与正式生产认证。任何从旧备份恢复的 Action 部署必须在所有旧执行器和旧主库隔离、恢复环境未启动时，用 Host-only action-restore-quarantine 原子禁用已有政策并将旧非终态置 uncertain（不加载业务 factory 和 adapter）；正向收据仅确认原 key，未知永不重派。快照缺失的外部 key 无法自动回收，重新启用前必须全量独立对账。发布门槛必须真实构建并在独立环境安装，完整 gate 禁止跳过测试；报告只含脱敏证据，不宣称生产就绪。

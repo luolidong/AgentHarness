@@ -99,7 +99,10 @@ def main(argv=None):
     action_reconcile.add_argument("--tenant",required=True)
     action_reconcile.add_argument("--action-id",required=True)
     action_reconcile.add_argument("--confirmed-stopped",action="store_true",required=True)
-    for command in (init,serve,worker,recover,revoke,upgrade,admission,guard,plugins,state,rollback,binding,audit,action_config,action_state,action_worker,action_reconcile):
+    quarantine=subs.add_parser("action-restore-quarantine",help="Host: disable policies and quarantine restored nonterminal actions before startup")
+    quarantine.add_argument("--confirmed-stopped",action="store_true",required=True)
+    quarantine.add_argument("--confirmed-restored",action="store_true",required=True)
+    for command in (init,serve,worker,recover,revoke,upgrade,admission,guard,plugins,state,rollback,binding,audit,action_config,action_state,action_worker,action_reconcile,quarantine):
         storage=command.add_mutually_exclusive_group(required=command is not init)
         if command is not init:
             storage.add_argument("--db",type=Path,help="Existing local SQLite database")
@@ -120,6 +123,16 @@ def main(argv=None):
             backend=PostgresBackend(dsn.decode("utf-8").strip(),schema=args.postgres_schema or "harness",pool_size=args.postgres_pool_size)
         elif args.postgres_schema or args.postgres_pool_size:
             raise ValueError("PostgreSQL schema requires connection file")
+        if args.command=="action-restore-quarantine":
+            # No deployment factory / plugin / adapter code is loaded by this
+            # recovery command. Existing v7 schema only, never bootstrap.
+            if args.config or (backend is None and not args.db.is_file()):
+                raise ValueError("quarantine requires existing storage without config")
+            from harness_core import ControlPlane,PluginRegistry
+            plane=ControlPlane(PluginRegistry(),args.db,backend=backend,initialize=False)
+            print(json.dumps(plane.quarantine_restored_actions(
+                confirmed_stopped=args.confirmed_stopped,confirmed_restored=args.confirmed_restored)))
+            return 0
         if args.config:
             from harness_service.config import load_deployment
             deployment=load_deployment(args.config)

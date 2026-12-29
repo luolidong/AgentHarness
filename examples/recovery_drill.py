@@ -94,6 +94,52 @@ def sqlite_drill():
         return {"backend":"sqlite",**result,"elapsed_seconds":round(time.monotonic()-start,3)}
 
 
+def action_restore_drill():
+    """True old SQLite snapshot, separate effect ledger, and fail-closed restore."""
+    from harness_core.actions import ActionService
+    from harness_plugins.action_fixture import fixture_actions
+    with tempfile.TemporaryDirectory(prefix="qh-action-restore-") as tmp:
+        base=Path(tmp)
+        source,target=base/"source.sqlite",base/"restored.sqlite"
+        external=base/"external-fixture.sqlite"
+        specs=fixture_actions({"fixture_db":str(external),"crash_after_knowledge_commit":False})
+        plane,_,_=open_demo(source,initialize=True)
+        tokens=issue_demo_identities(plane)
+        actions=ActionService(plane,specs)
+        key=specs[0].key
+        actions.configure(TENANT,key,requester="requester",reviewer="reviewer",worker="worker")
+        ready=actions.submit(tokens["requester"],"ready",key,{"ticket":"synthetic-1"})
+        pending=actions.submit(tokens["requester"],"pending",key,{"ticket":"synthetic-2"})
+        actions.review(tokens["reviewer"],ready["id"],ready["binding"],True)
+        # Snapshot before the real external write; restore cannot infer that
+        # the write was subsequently made in the original environment.
+        with closing(sqlite3.connect(source)) as src,closing(sqlite3.connect(target)) as dst:
+            src.backup(dst)
+            _require(dst.execute("PRAGMA integrity_check").fetchone()[0]=="ok")
+        _require(actions.run_once(tokens["worker"]))
+        _require(actions.get(tokens["requester"],ready["id"])["state"]=="succeeded")
+        # Use the exact operator CLI, which imports no configured factory.
+        result=subprocess.run([sys.executable,"-m","harness_service","action-restore-quarantine",
+            "--db",str(target),"--confirmed-stopped","--confirmed-restored"],
+            capture_output=True,timeout=30,check=True)
+        quarantine=json.loads(result.stdout)
+        _require(quarantine=={"policies_disabled":1,"actions_quarantined":2})
+        restored,_,_=open_demo(target,initialize=False)
+        restored_actions=ActionService(restored,specs)
+        _require(not restored_actions.run_once(tokens["worker"]))
+        _require(restored_actions.get(tokens["requester"],ready["id"])["state"]=="uncertain")
+        _require(restored_actions.reconcile(TENANT,ready["id"],confirmed_stopped=True)["state"]=="succeeded")
+        _require(restored_actions.reconcile(TENANT,pending["id"],confirmed_stopped=True)["state"]=="uncertain")
+        # Even explicit re-enable cannot resurrect a quarantined intent.
+        restored_actions.set_enabled(TENANT,key,True)
+        _require(not restored_actions.run_once(tokens["worker"]))
+        with closing(sqlite3.connect(external)) as db:
+            effects=db.execute("SELECT count(*) FROM effects").fetchone()[0]
+        _require(effects==1)
+        return {"external_effects":effects,"recovered_actions":1,"blocked_replays":1,
+                "remaining_uncertain":1,"policies_disabled":quarantine["policies_disabled"]}
+
+
 def postgres_drill(dsn,*,bin_dir=None):
     import psycopg
     from psycopg import sql

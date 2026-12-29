@@ -155,7 +155,7 @@ python -m harness_service upgrade --db /secure/harness.sqlite --confirmed-stoppe
 
 使用自定义 manifest 的部署同时传原 `--config`；PG 同理指定原 DSN 文件及 schema。返回 storage_version=7。旧二进制拒绝新 marker；禁止混跑、手动改 marker 或直接降级。新 bootstrap 自动创建 v7。普通任务、审批与模型账本不改变，默认未启用 Action。
 
-**Action 数据库恢复不同于只读任务恢复**：旧备份可能丢失已派发的 outbox 状态，但外部操作不会回滚。恢复前停止并隔离全部 Action dispatcher，在恢复出的 DB 上保持 Action policies 禁用，针对原外部账本核对历史 key、待派发及未知状态，完成独立运营审查才可恢复派发。本版本未实现备份回滚后的 Action 自动对账或生产 RPO/RTO 验收；不可自动重放恢复出的 ready 状态。
+**Action 数据库恢复不同于只读任务恢复**：旧备份可能丢失已派发的 outbox 状态，但外部操作不会回滚。RC1 新增 [恢复隔离命令](release-candidate.md)，在隔离全部旧 dispatcher 后、任何恢复环境启动之前执行 action-restore-quarantine，全量禁用政策并将旧非终态改为 uncertain，保留原 key；正向外部收据可对账，未知保持 uncertain。快照中缺失的 key 仍须外部全量核对；不能自动重放，也不得在未核对并得到 Host 授权前重新启用。未完成生产 RPO/RTO 验收。
 
 ## 7. 研发验收与未完成项
 

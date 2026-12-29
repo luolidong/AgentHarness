@@ -193,7 +193,7 @@ build-backend = "setuptools.build_meta"
 name = "{plugin_id}-harness-plugin"
 version = "1.0.0"
 requires-python = ">=3.11"
-dependencies = ["quant-harness>=0.20,<0.21"]
+dependencies = ["quant-harness>=1.0.0rc1,<2.0"]
 
 [tool.setuptools.package-data]
 "{package}" = ["skills/*/SKILL.md"]

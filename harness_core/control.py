@@ -296,6 +296,25 @@ class ControlPlane:
                 failure_threshold=failure_threshold,cooldown_seconds=cooldown_seconds,max_latency_ms=max_latency_ms)
             self._event(db,self._host(tenant),"configure_route_guard","allowed",subject=route)
 
+    def quarantine_restored_actions(self, *, confirmed_stopped, confirmed_restored):
+        """Host only: quarantine a restored snapshot before any dispatcher starts.
+
+        A nonterminal snapshot row may have been dispatched after the backup.
+        Neither its saved approval state nor a missing receipt authorizes replay.
+        This operation never contacts an adapter and cannot discover actions
+        absent from the snapshot. Such keys require separate external review.
+        """
+        if confirmed_stopped is not True or confirmed_restored is not True:
+            raise ValueError("confirm restored snapshot and isolation of previous dispatchers")
+        with self._store._tx(require_exclusive=True) as db:
+            tenants=db.execute("SELECT DISTINCT tenant FROM action_policies").fetchall()
+            disabled=db.execute("UPDATE action_policies SET enabled=0 WHERE enabled=1").rowcount
+            quarantined=db.execute("""UPDATE action_outbox SET state='uncertain'
+                WHERE state IN ('pending','ready','dispatching')""").rowcount
+            for row in tenants:
+                self._event(db,self._host(row["tenant"]),"action_restore_quarantine","allowed")
+            return {"policies_disabled":disabled,"actions_quarantined":quarantined}
+
     def recover_task(self, tenant, task_id, *, confirmed_stopped):
         """Host-only administrative recovery after confirming a worker stopped."""
         _id(tenant)
