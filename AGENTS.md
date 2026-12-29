@@ -32,3 +32,5 @@
 - RC1 保留 schema v7，不混淆候选包与正式生产认证。任何从旧备份恢复的 Action 部署必须在所有旧执行器和旧主库隔离、恢复环境未启动时，用 Host-only action-restore-quarantine 原子禁用已有政策并将旧非终态置 uncertain（不加载业务 factory 和 adapter）；正向收据仅确认原 key，未知永不重派。快照缺失的外部 key 无法自动回收，重新启用前必须全量独立对账。发布门槛必须真实构建并在独立环境安装，完整 gate 禁止跳过测试；报告只含脱敏证据，不宣称生产就绪。
 
 - RC2 演练仅允许自行新建的两个 loopback PG 实例，不接受已有数据目录/DSN；确认旧主真正停止才允许手动提升；仅对只读健康探测重试，不重放写事务。单机同步复制不构成生产 HA 证明。连续验收使用同一部署、单调时钟与真实任务轮次，时长不足或子进程退出不得判为通过；短测不得宣称 24h 通过。
+
+- 文档按用途维护：根 README 仅保留产品定位、快速入口、架构概览和版本边界；专题分别进入 docs/architecture、plugins、deployment、releases、examples。历史开发计划进入 archive，面试学习独立保留在 interview。新增或移动文档更新 docs/README 和对应目录索引，验证仓库内相对链接；版本变更同步版本入口、路线图与当前 schema 提示，不在 README 重复各阶段开发日志。

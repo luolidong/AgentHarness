@@ -1,10 +1,10 @@
 # H3b-6 · 可插拔模型传输与恢复演练（v0.15.0）
 
-> 当前 v0.20.0 使用 schema v7；旧 v1–v6 按 [H4 升级指南](controlled-actions.md) 离线升级，本文旧版 schema 描述为历史。
+[文档首页](../README.md) · [本目录](README.md)
 
-> 当前 v0.16.0 受管存储为 schema v5，旧 v1–v4 必须按 [SDK 与 v5 离线升级指南](plugin-sdk.md) 升级；本文旧版 schema 描述为历史记录。
+> **版本说明：** 当前候选版本为 1.0.0rc2，受管 schema v7。本文保留相应里程碑的设计、契约与操作细节；旧 schema 升级命令仅供历史参考。升级已有 v1–v6 数据库请统一遵循 [schema v7 离线升级指南](../plugins/controlled-actions.md#6-schema-v7-离线升级)。
 
-目的：让受管 Structured Agent 可以通过同一账本调用受信 Host 选择的网络模型服务，为所有业务提供本地传输截止、取消和故障隔离，不在通用 Runtime 增加业务分支。默认离线 Provider、既有 LangChain/Deep Agents adapter、租户/执行策略、审批、Graph checkpoint 和 schema v4 保持兼容。v0.14 无需 schema 迁移；升级代码前建议停止、排空和备份，不混用不一致的 Host route 配置。v1/v2/v3 按 [v4 升级指南](resource-governance.md) 显式升级。
+目的：让受管 Structured Agent 可以通过同一账本调用受信 Host 选择的网络模型服务，为所有业务提供本地传输截止、取消和故障隔离，不在通用 Runtime 增加业务分支。默认离线 Provider、既有 LangChain/Deep Agents adapter、租户/执行策略、审批、Graph checkpoint 和 schema v4 保持兼容。v0.14 无需 schema 迁移；升级代码前建议停止、排空和备份，不混用不一致的 Host route 配置。v1/v2/v3 按 [v4 升级指南](../architecture/resource-governance.md) 显式升级。
 
 ## 1. 边界与接入
 
@@ -33,7 +33,7 @@ flowchart TD
 
 ## 2. Host 配置（可选）
 
-参考配置为 [工单独立部署](../examples/deployment.http-model.support.json) 与 [模型路由文件模板](../examples/model-http.routes.example.json)。下载/复制到受限目录修改，本示例 endpoint 为保留域名占位，无法直接运行真实调用。必须选择自己有权限且兼容该 JSON wire contract 的模型服务。路由配置文件保存 endpoint/model/超时和 key **路径**，不保存实际 key；仅 Worker 需要模型配置及密钥文件。
+参考配置为 [工单独立部署](../../examples/deployment.http-model.support.json) 与 [模型路由文件模板](../../examples/model-http.routes.example.json)。下载/复制到受限目录修改，本示例 endpoint 为保留域名占位，无法直接运行真实调用。必须选择自己有权限且兼容该 JSON wire contract 的模型服务。路由配置文件保存 endpoint/model/超时和 key **路径**，不保存实际 key；仅 Worker 需要模型配置及密钥文件。
 
 ```bash
 mkdir -p .qh/http/secrets

@@ -1,16 +1,16 @@
 # H3b-4：通用 Harness 运行基础与容量测试（v0.13.0）
 
-> 当前 v0.20.0 使用 schema v7；旧 v1–v6 按 [H4 升级指南](controlled-actions.md) 离线升级，本文旧版 schema 描述为历史。
+[文档首页](../README.md) · [本目录](README.md)
 
-> 当前 v0.16.0 受管存储为 schema v5，旧 v1–v4 必须按 [SDK 与 v5 离线升级指南](plugin-sdk.md) 升级；本文旧版 schema 描述为历史记录。
+> **版本说明：** 当前候选版本为 1.0.0rc2，受管 schema v7。本文保留相应里程碑的设计、契约与操作细节；旧 schema 升级命令仅供历史参考。升级已有 v1–v6 数据库请统一遵循 [schema v7 离线升级指南](../plugins/controlled-actions.md#6-schema-v7-离线升级)。
 
 框架主线：保持业务插件、模型路由和持久化实现可替换。本阶段不增加金融/交易功能，也不支持外部副作用。没有新增依赖；并发控制、日志、基准均使用 Python 标准库，沿用既有 PostgreSQL psycopg 3.2.10 与可选 Agent 栈。
 
-> v0.19 最新多进程验收和 Prometheus 端点见 [运行验收](production-readiness.md)。
+> v0.19 多进程验收和 Prometheus 端点见 [运行验收](../releases/production-readiness.md)。
 
 ## 1. 部署与兼容性
 
-本页为 v0.13 历史设计及基准。当前 v0.14 已升级到 schema v4，务必按 [最新资源治理与离线升级指南](resource-governance.md) 操作。下文 schema v3、单写锁与无集群配额描述仅适用于历史版本。
+本页为 v0.13 历史设计及基准。历史 v0.14 曾升级到 schema v4，设计细节见 [资源治理历史指南](../architecture/resource-governance.md)；当前升级以本页顶部 v7 指南为准。下文 schema v3、单写锁与无集群配额描述仅适用于历史版本。
 
 本地参考启动（已有 bootstrap，可以直接使用原数据路径）：
 

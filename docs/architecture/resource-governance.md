@@ -1,8 +1,8 @@
 # H3b-5 · 通用 Harness 资源治理（v0.14.0）
 
-> 当前 v0.20.0 使用 schema v7；旧 v1–v6 按 [H4 升级指南](controlled-actions.md) 离线升级，本文旧版 schema 描述为历史。
+[文档首页](../README.md) · [本目录](README.md)
 
-> 当前 v0.16.0 受管存储为 schema v5，旧 v1–v4 必须按 [SDK 与 v5 离线升级指南](plugin-sdk.md) 升级；本文旧版 schema 描述为历史记录。
+> **版本说明：** 当前候选版本为 1.0.0rc2，受管 schema v7。本文保留相应里程碑的设计、契约与操作细节；旧 schema 升级命令仅供历史参考。升级已有 v1–v6 数据库请统一遵循 [schema v7 离线升级指南](../plugins/controlled-actions.md#6-schema-v7-离线升级)。
 
 目标：在可信 Host 模型内，为任何 Agent/业务插件提供一致的跨租户并行、调度配额和模型路由保护。不改变插件接口、固定任务策略、审批绑定、执行 fencing 或业务风控。不需要真实模型服务、行情或交易账户。
 
@@ -74,7 +74,7 @@ python -m harness_service route-guard --db .qh/service/db/harness.sqlite \
 
 双后端新增契约测试包括真实 PG 跨租户并行、同租户互斥及 Host 撤权锁，嵌套事务拒绝，跨独立 repository 的持久并发配额、降限 drain、租约到期名额恢复、v3 离线升级、route 速率隔离、滑动熔断、迟到记账与配置变更不重置预算。既有全量测试覆盖审批、fencing、图 checkpoint、两个独立业务、存储断连和旧版升级。
 
-v0.15 新增 [HTTP 传输、本地取消及隔离恢复演练](model-transport-recovery.md)。本阶段不宣称已完成生产安全认证、真实模型端到端 SLA、数据库 HA/failover、跨区域、长时间压测或灾备演练。下一阶段优先实际 provider transport 超时/取消、长期故障压力验证和灾备；继续保持 core 与业务插件独立。
+v0.15 新增 [HTTP 传输、本地取消及隔离恢复演练](../deployment/model-transport-recovery.md)。本阶段不宣称已完成生产安全认证、真实模型端到端 SLA、数据库 HA/failover、跨区域、长时间压测或灾备演练。下一阶段优先实际 provider transport 超时/取消、长期故障压力验证和灾备；继续保持 core 与业务插件独立。
 
 ### 本轮实测（2026-12-28）
 

@@ -1,10 +1,10 @@
 # H3a 通用 Harness 服务平台（v0.9.0）
 
-> 当前 v0.20.0 使用 schema v7；旧 v1–v6 按 [H4 升级指南](controlled-actions.md) 离线升级，本文旧版 schema 描述为历史。
+[文档首页](../README.md) · [本目录](README.md)
 
-> 当前 v0.16.0 受管存储为 schema v5，旧 v1–v4 必须按 [SDK 与 v5 离线升级指南](plugin-sdk.md) 升级；本文旧版 schema 描述为历史记录。
+> **版本说明：** 当前候选版本为 1.0.0rc2，受管 schema v7。本文保留相应里程碑的设计、契约与操作细节；旧 schema 升级命令仅供历史参考。升级已有 v1–v6 数据库请统一遵循 [schema v7 离线升级指南](../plugins/controlled-actions.md#6-schema-v7-离线升级)。
 
-v0.15.0 新增 [HTTP 模型传输与恢复演练](model-transport-recovery.md)。v0.14.0 新增 [资源治理及 schema v4](resource-governance.md)。v0.13.0 新增 [生产运行基础、并发控制和租户观测](operations.md)。本文描述默认 SQLite 非租约参考部署；v0.10.0 新增 [PostgreSQL 可替换存储](postgres-storage.md)，v0.11.0 新增 [可选 Worker 租约与显式升级](worker-leases.md)。
+v0.15.0 新增 [HTTP 模型传输与恢复演练](model-transport-recovery.md)。v0.14.0 新增 [资源治理及 schema v4](../architecture/resource-governance.md)。v0.13.0 新增 [生产运行基础、并发控制和租户观测](operations.md)。本文描述默认 SQLite 非租约参考部署；v0.10.0 新增 [PostgreSQL 可替换存储](postgres-storage.md)，v0.11.0 新增 [可选 Worker 租约与显式升级](../architecture/worker-leases.md)。
 
 H3a 将 H1 控制平面与 H2 执行层组合为独立 HTTP API、持久队列和 Worker。量化和工单只是可替换示例。核心、队列和 HTTP 不依赖行业插件或 LLM SDK；业务和模型由可信部署清单装载。
 

@@ -1,5 +1,7 @@
 # H4：独立受控 Action 插件、事务 Outbox 与对账（v0.20.0）
 
+[文档首页](../README.md) · [本目录](README.md)
+
 H4 完成通用框架研发主线的受控写入切片，**不是生产写入授权**。Agent 的 `ToolSpec` 仍然只读；LLM 不获得 Action dispatch、Host CLI、凭证或外部系统写接口。默认部署不加载 Action catalog，也不开放 Action 路由。仅可信 Host 安装并明确启用的 Action adapter 可以执行，当前随仓库交付的 adapter 只操作独立临时合成数据。
 
 ## 1. 能力划分
@@ -155,7 +157,7 @@ python -m harness_service upgrade --db /secure/harness.sqlite --confirmed-stoppe
 
 使用自定义 manifest 的部署同时传原 `--config`；PG 同理指定原 DSN 文件及 schema。返回 storage_version=7。旧二进制拒绝新 marker；禁止混跑、手动改 marker 或直接降级。新 bootstrap 自动创建 v7。普通任务、审批与模型账本不改变，默认未启用 Action。
 
-**Action 数据库恢复不同于只读任务恢复**：旧备份可能丢失已派发的 outbox 状态，但外部操作不会回滚。RC1 新增 [恢复隔离命令](release-candidate.md)，在隔离全部旧 dispatcher 后、任何恢复环境启动之前执行 action-restore-quarantine，全量禁用政策并将旧非终态改为 uncertain，保留原 key；正向外部收据可对账，未知保持 uncertain。快照中缺失的 key 仍须外部全量核对；不能自动重放，也不得在未核对并得到 Host 授权前重新启用。未完成生产 RPO/RTO 验收。
+**Action 数据库恢复不同于只读任务恢复**：旧备份可能丢失已派发的 outbox 状态，但外部操作不会回滚。RC1 新增 [恢复隔离命令](../releases/release-candidate.md)，在隔离全部旧 dispatcher 后、任何恢复环境启动之前执行 action-restore-quarantine，全量禁用政策并将旧非终态改为 uncertain，保留原 key；正向外部收据可对账，未知保持 uncertain。快照中缺失的 key 仍须外部全量核对；不能自动重放，也不得在未核对并得到 Host 授权前重新启用。未完成生产 RPO/RTO 验收。
 
 ## 7. 研发验收与未完成项
 

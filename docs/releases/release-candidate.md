@@ -1,5 +1,7 @@
 # QuantHarness v1.0.0rc1 — 通用框架候选版本
 
+[文档首页](../README.md) · [本目录](README.md)
+
 本版本把 H0–H4 的研发切片形成可安装、可验收的候选包。核心仍无量化业务依赖；默认不加载 Action adapter、不运行真实交易。**这是 RC1，不是正式 1.0.0，不代表生产就绪。**
 
 ## 1. 候选包与安装验收
@@ -71,7 +73,7 @@ python -m scripts.release_gate --profile full \
 
 ## 3. Schema 与灾备安全
 
-保持 schema v7。v0.20.0 -> RC1 未引入结构迁移，但仍需停止旧 API、Worker 和 Action dispatcher、备份、测试并统一本次版本部署；v1–v6 必须执行显式 upgrade（参考 [H4](controlled-actions.md)）。禁止在未验收的多个版本之间混跑。
+保持 schema v7。v0.20.0 -> RC1 未引入结构迁移，但仍需停止旧 API、Worker 和 Action dispatcher、备份、测试并统一本次版本部署；v1–v6 必须执行显式 upgrade（参考 [H4](../plugins/controlled-actions.md)）。禁止在未验收的多个版本之间混跑。
 
 恢复带有 Action 策略的旧快照时，旧快照中的 pending、ready 或 dispatching 行，可能在备份之后已经产生外部写入。外部系统和 Harness 数据库是两个独立事务边界。**恢复后不得直接启动 Action Worker 或 API。**
 

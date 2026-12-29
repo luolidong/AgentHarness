@@ -1,6 +1,8 @@
 # H3b-10：通用 Harness 多进程运行验收（v0.19.0）
 
-此阶段不增加量化交易特性。support、quant、knowledge 是同等的参考业务插件；审批、持久队列、预算和恢复仍由通用内核与控制平面负责。该阶段使用受管 schema v6，无新运行依赖；当前 v0.20 使用 v7，参见 [H4 升级指南](controlled-actions.md)。
+[文档首页](../README.md) · [本目录](README.md)
+
+此阶段不增加量化交易特性。support、quant、knowledge 是同等的参考业务插件；审批、持久队列、预算和恢复仍由通用内核与控制平面负责。该阶段使用受管 schema v6，无新运行依赖；当前 v0.20 使用 v7，参见 [H4 升级指南](../plugins/controlled-actions.md)。
 
 ## 1. 参考部署拓扑
 
@@ -85,7 +87,7 @@ printf 'header = "Authorization: Bearer %s"\n' "$(cat /secure/auditor.token)" | 
 
 ## 4. 灾备与上线验收
 
-沿用 [模型传输与恢复演练](model-transport-recovery.md)；备份恢复命令只允许隔离测试部署。生产恢复必须先隔离旧数据库、进程和凭证，确定唯一可写主库，并验证恢复点之后未决操作；恢复数据库快照之前须考虑外部调用/账单对账。
+沿用 [模型传输与恢复演练](../deployment/model-transport-recovery.md)；备份恢复命令只允许隔离测试部署。生产恢复必须先隔离旧数据库、进程和凭证，确定唯一可写主库，并验证恢复点之后未决操作；恢复数据库快照之前须考虑外部调用/账单对账。
 
 | 项目 | 当前验收范围 |
 |---|---|
@@ -94,4 +96,4 @@ printf 'header = "Authorization: Bearer %s"\n' "$(cat /secure/auditor.token)" | 
 | 业务 | 三个离线只读插件；无需真实模型、行情或资金 |
 | 未完成 | 跨主机、数据库主从故障转移/分区/恢复点及恢复时间目标；24h+ soak；真实模型账单和供应商 SLA；外部 IAM/密钥/告警联调；独立安全评审及完整 OS 沙箱 |
 
-以上未验收项目是上线前置条件，不因 H3b-10 完成而自动满足。H4 已提供 [受控 Action 研发切片](controlled-actions.md)，仍不授权真实外部生产写入。下一阶段为候选发布验收。
+以上未验收项目是上线前置条件，不因 H3b-10 完成而自动满足。H4 已提供 [受控 Action 研发切片](../plugins/controlled-actions.md)，仍不授权真实外部生产写入。后续 RC1、RC2 已增加候选包和单机主备演练；当前状态见 [版本与验收](README.md)。

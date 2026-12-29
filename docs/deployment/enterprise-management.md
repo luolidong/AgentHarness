@@ -1,5 +1,7 @@
 # H3b-9 · 企业身份、运营与审计（v0.18.0）
 
+[文档首页](../README.md) · [本目录](README.md)
+
 本阶段将外部身份认证与既有 Harness 权限体系结合。业务插件不接触身份供应商或密钥服务。核心仍由 Host 签发租户身份、固定业务版本/工具授权、独立 reviewer/worker，认证与权限检查在受管事务内执行。
 
 ## 身份接入
@@ -68,7 +70,7 @@ Host 模型配置（HARNESS_HTTP_MODEL_CONFIG）可增设 secrets 字典，route
 
 ## schema v6 升级（历史）
 
-> 当前 v0.20 使用 schema v7，请按 [H4 离线升级指南](controlled-actions.md) 执行。下文为 v0.18 历史说明。
+> 当前 1.0.0rc2 使用 schema v7，请按 [H4 离线升级指南](../plugins/controlled-actions.md) 执行。下文为 v0.18 历史说明。
 
 1. 停止全部旧 API、Worker、Host 管理进程，确认执行者停止，备份数据库、配置和插件版本。
 2. 使用原部署配置和新二进制运行：

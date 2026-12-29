@@ -1,10 +1,10 @@
 # H3b-1：可替换关系型持久化（v0.10.0）
 
-> 当前 v0.20.0 使用 schema v7；旧 v1–v6 按 [H4 升级指南](controlled-actions.md) 离线升级，本文旧版 schema 描述为历史。
+[文档首页](../README.md) · [本目录](README.md)
 
-> 当前 v0.16.0 受管存储为 schema v5，旧 v1–v4 必须按 [SDK 与 v5 离线升级指南](plugin-sdk.md) 升级；本文旧版 schema 描述为历史记录。
+> **版本说明：** 当前候选版本为 1.0.0rc2，受管 schema v7。本文保留相应里程碑的设计、契约与操作细节；旧 schema 升级命令仅供历史参考。升级已有 v1–v6 数据库请统一遵循 [schema v7 离线升级指南](../plugins/controlled-actions.md#6-schema-v7-离线升级)。
 
-当前 v0.14.0 的受管 v1/v2/v3 schema 须停旧 API/Worker/Host、备份并 [显式 upgrade 至 v4](resource-governance.md)。
+历史 v0.14.0 的受管 v1/v2/v3 schema 曾须停旧 API/Worker/Host、备份并 [显式 upgrade 至 v4](../architecture/resource-governance.md)。
 
 目的：让通用 Harness API、Worker、控制平面、模型预算、审计与任务队列可选择 SQLite 或 PostgreSQL，业务插件和 Agent adapter 使用原有契约。默认本地 SQLite 保留，无必装第三方依赖；PostgreSQL 是可选后端，而不是另一份 Harness 业务代码。
 
@@ -66,7 +66,7 @@ python -m examples.service_client --data-dir .qh/pg-service --plugin support --d
 python -m examples.service_client --data-dir .qh/pg-service --plugin quant --decision reject
 ```
 
-首次 bootstrap 创建专用 schema 和受管数据表、四个短期角色 token；拒绝覆盖已有本地数据目录。后续 serve/worker 不会创建未知 schema，也不会静默转换旧库。可在不同机器上运行 Python API 和 Structured Agent Worker，但必须连接同一数据库/schema、使用兼容的插件/配置和凭证。HTTP 本身仍仅为本机参考入口；不要直接暴露公网。Deep Agents 默认 graph checkpoint 仍是单机 SQLite 文件，需要同一可信 checkpoint 文件才能恢复；v0.12.0 可选择新的 [relational graph adapter](distributed-checkpoints.md) 共享数据库 checkpoint。
+首次 bootstrap 创建专用 schema 和受管数据表、四个短期角色 token；拒绝覆盖已有本地数据目录。后续 serve/worker 不会创建未知 schema，也不会静默转换旧库。可在不同机器上运行 Python API 和 Structured Agent Worker，但必须连接同一数据库/schema、使用兼容的插件/配置和凭证。HTTP 本身仍仅为本机参考入口；不要直接暴露公网。Deep Agents 默认 graph checkpoint 仍是单机 SQLite 文件，需要同一可信 checkpoint 文件才能恢复；v0.12.0 可选择新的 [relational graph adapter](../architecture/distributed-checkpoints.md) 共享数据库 checkpoint。
 
 自定义部署清单同样支持上述参数，再加 `--config examples/deployment.support.json`（所有进程均使用同一清单）。库中 token 仅存摘要。自定义角色 worker 文件名为 `tenant.actor.token`，API 提交使用该清单声明的 profile。
 
