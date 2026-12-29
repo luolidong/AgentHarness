@@ -2,7 +2,7 @@
 
 **以通用企业级 Agent Harness 为产品，以量化研究为参考业务插件。** 框架不依赖量化领域；业务、模型与持久化实现通过明确的边界组合，不在 Runtime 内编写业务分支。
 
-当前版本：`0.15.0`（H3b-6 隔离 HTTP 模型传输、取消、执行热路径优化及恢复演练）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
+当前版本：`0.16.0`（H3b-7 独立 Plugin SDK、契约验收、插件生命周期与第三个参考业务）。企业级是建设目标，目前仍为可信 Host 管理的研发与集成框架，不是生产安全沙箱。
 
 ## 通用能力
 
@@ -11,15 +11,31 @@
 - 默认拒绝；校验工具参数；人工审批与任务哈希、调用 ID、工具名称、参数绑定；调用预算、结果缓存和审计。
 - 可替换的 TaskRepository 接口，SQLite 实现；真实 Deep Agents / LangGraph 可选适配器，持久 checkpoint、审批恢复、模型调用限制和受控子智能体。
 - 业务上下文及结果摘要由插件显式定义，完整结果保留在 Host 侧；默认摘要为空。
-- 量化研究插件与离线工单分析插件共用同一 Runtime、存储和图。
+- 量化研究、离线工单分析、知识目录三个插件共用同一 Runtime 与受管控制平面。
 - H1 受管模式：持久化身份/租户、四类角色、版本和工具级授权、任务分配、独立审批、凭证过期/撤销、租户任务限额、身份审计。
+
+## H3b-7：通用插件 SDK 与生命周期
+
+- Plugin 是业务发布单元，Skill 是文件化任务方法，Tool 是类型化执行能力，Subagent 是受控专业角色；Provider/Policy 继续由 Host 独立配置。
+- `harness_sdk` 提供独立脚手架、严格版本化 JSON manifest、SKILL.md 和离线契约验收；兼容旧 factory 注册方式。
+- 第三个独立业务 `knowledge` 仅分析固定知识目录元数据，无需量化或模型 SDK。
+- 按插件精确版本持久化 enabled/draining/disabled；停止新任务、保留存量审批与结果、不强制卸载 Python 代码。仅 Host CLI 可以改状态。
+- **受管存储 schema v5**：旧 v1–v4 必须停止所有旧进程、备份并显式离线升级；不可混跑。
+
+```bash
+python -m harness_sdk scaffold /tmp/inventory --plugin-id inventory
+PYTHONPATH=/tmp/inventory:. python -m harness_sdk check /tmp/inventory/manifest.json --fixture /tmp/inventory/fixture.json
+python -m harness_sdk check harness_plugins/knowledge/manifest.json --fixture harness_plugins/knowledge/fixture.json
+```
+
+[插件开发、安装、契约测试、生命周期及 v5 升级指南](docs/plugin-sdk.md)。Manifest hash 仅绑定契约元数据，不是代码签名；当前只允许可信 Host 安装的只读插件。
 
 ## H3b-6：模型传输与恢复演练
 
 - 可选 `HTTPJsonProvider`：标准库、Host 固定模型路由、HTTPS 证书校验、连接/读取超时、可终止本地子进程的总截止、响应大小约束；不隐式重试或跟随重定向。
 - Structured Agent 的 leased Worker 在续租失败时取消支持取消的本地模型传输。远端已开始执行的请求可能仍计费；不保证远端取消，不把未知调用记成零成本。现有 Deep Agents adapter 继续使用其自身 SDK 网络语义。
 - 将一次模型上下文读取合为同租户 scoped 事务，避免在执行热路径扫描完整模型 trace；预留和结算仍分别校验权限及 fencing。
-- 在独立合成部署中使用 SQLite backup API 或 PostgreSQL `pg_dump` / `pg_restore` 恢复两个业务的审批、配额、执行账本。保持受管 schema v4；旧 v1/v2/v3 仍必须显式离线升级。
+- 在独立合成部署中使用 SQLite backup API 或 PostgreSQL `pg_dump` / `pg_restore` 恢复两个业务的审批、配额、执行账本。该阶段保持 schema v4；当前 v0.16 使用 v5。
 
 ```bash
 python -m examples.recovery_drill
@@ -32,7 +48,7 @@ python -m examples.recovery_drill
 - PostgreSQL 受管操作共享 schema advisory lock，并对认证身份所属租户取得独占行锁；Host 管理与迁移保留 schema 独占锁。同租户权限、审批、预算、租约、图状态仍原子。
 - Host 持久化配置全局及单租户 active-claim 配额，跨 API/Worker 进程生效；降低限额只停止新领取，不撤销已领取任务。
 - 按租户/模型路由持久化 60 秒模型预约限流、滑动失败窗口熔断及软完成截止时间；迟到响应不进入 Agent 状态，实际报告 token 仍记账。默认均关闭；不自动重放或切换路由。
-- **受管 schema v4**：既有 v1/v2/v3 部署必须停止全部旧 API/Worker/Host、备份并使用 `upgrade --confirmed-stopped`，不允许滚动混跑版本。
+- **历史 schema v4**：当前 v0.16 的既有 v1–v4 部署必须停止全部旧 API/Worker/Host、备份并使用 `upgrade --confirmed-stopped`，不允许滚动混跑版本。
 
 ```bash
 python -m harness_service upgrade --db .qh/service/db/harness.sqlite --confirmed-stopped
@@ -66,7 +82,7 @@ python -m examples.relational_graph_demo --plugin support --decision approve
 python -m examples.relational_graph_demo --plugin quant --decision approve
 ```
 
-PostgreSQL 可选 `--postgres-pool-size 4`（默认 0），旧 v1/v2/v3 受管库须离线升级至 schema v4。详见 [跨节点 graph checkpoint、连接池与升级指南](docs/distributed-checkpoints.md)。
+PostgreSQL 可选 `--postgres-pool-size 4`（默认 0），旧 v1–v4 受管库须按 [v5 指南](docs/plugin-sdk.md) 离线升级。详见 [跨节点 graph checkpoint、连接池与升级指南](docs/distributed-checkpoints.md)。
 
 ## H3b-2：Worker 租约与自动恢复
 

@@ -1,5 +1,7 @@
 # H3b-6 · 可插拔模型传输与恢复演练（v0.15.0）
 
+> 当前 v0.16.0 受管存储为 schema v5，旧 v1–v4 必须按 [SDK 与 v5 离线升级指南](plugin-sdk.md) 升级；本文旧版 schema 描述为历史记录。
+
 目的：让受管 Structured Agent 可以通过同一账本调用受信 Host 选择的网络模型服务，为所有业务提供本地传输截止、取消和故障隔离，不在通用 Runtime 增加业务分支。默认离线 Provider、既有 LangChain/Deep Agents adapter、租户/执行策略、审批、Graph checkpoint 和 schema v4 保持兼容。v0.14 无需 schema 迁移；升级代码前建议停止、排空和备份，不混用不一致的 Host route 配置。v1/v2/v3 按 [v4 升级指南](resource-governance.md) 显式升级。
 
 ## 1. 边界与接入

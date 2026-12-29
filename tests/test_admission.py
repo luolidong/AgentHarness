@@ -136,7 +136,7 @@ print('limited' if queue.claim(Path(sys.argv[1]).read_text()) is None else 'clai
         self.assertEqual(q.operations(self.tokens["auditor"])["admission"],{"max_claimed":0})
         self.assertEqual(q.metrics(self.tokens["auditor"])["claimed"],1)
         with q.plane._store._tx() as db:
-            self.assertEqual(db.execute("SELECT version FROM control_mode").fetchone()["version"],4)
+            self.assertEqual(db.execute("SELECT version FROM control_mode").fetchone()["version"],5)
 
 
 class SQLiteAdmissionTest(AdmissionContracts,unittest.TestCase):

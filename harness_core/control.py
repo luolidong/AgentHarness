@@ -20,7 +20,7 @@ from harness_core.store import RelationalTaskStore
 from harness_core.storage import SQLiteBackend
 from harness_core import fencing, checkpoints
 
-CONTROL_STORAGE_VERSION = 4
+CONTROL_STORAGE_VERSION = 5
 
 ROLES = {"requester", "worker", "reviewer", "auditor"}
 
@@ -54,21 +54,21 @@ class _ManagedStore(RelationalTaskStore):
                     raise ValueError("bootstrap managed storage first")
                 if tables:
                     raise ValueError("use a new database/schema; legacy storage cannot be silently converted")
-                db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=4))")
-                db.execute("INSERT INTO control_mode VALUES(4)")
+                db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=5))")
+                db.execute("INSERT INTO control_mode VALUES(5)")
             else:
                 version = db.execute("SELECT version FROM control_mode").fetchone()
-                if version is None or version["version"] not in (1,2,3,4):
+                if version is None or version["version"] not in (1,2,3,4,5):
                     raise ValueError("unknown control database version")
                 if version["version"]!=CONTROL_STORAGE_VERSION:
                     if not upgrade:
                         raise ValueError("offline managed storage upgrade required")
                     # Offline additive upgrade. Old binaries must be stopped
-                    # before opening v4; they reject this marker on restart.
-                    db.execute("CREATE TABLE control_mode_v4(version INTEGER PRIMARY KEY CHECK(version=4))")
-                    db.execute("INSERT INTO control_mode_v4 VALUES(4)")
+                    # before opening v5; they reject this marker on restart.
+                    db.execute("CREATE TABLE control_mode_v5(version INTEGER PRIMARY KEY CHECK(version=5))")
+                    db.execute("INSERT INTO control_mode_v5 VALUES(5)")
                     db.execute("DROP TABLE control_mode")
-                    db.execute("ALTER TABLE control_mode_v4 RENAME TO control_mode")
+                    db.execute("ALTER TABLE control_mode_v5 RENAME TO control_mode")
             self._create_schema(db)
 
     @contextmanager
@@ -137,6 +137,55 @@ class ControlPlane:
                 sequence {db.identity}, tenant TEXT, actor TEXT, role TEXT,
                 action TEXT NOT NULL, outcome TEXT NOT NULL, task_id TEXT, subject TEXT, binding TEXT,
                 at TEXT NOT NULL DEFAULT (CAST(CURRENT_TIMESTAMP AS TEXT)))""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS control_plugin_versions(
+                plugin_id TEXT NOT NULL, version TEXT NOT NULL, manifest_hash TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('enabled','draining','disabled')),
+                PRIMARY KEY(plugin_id,version))""")
+            for plugin_id, version, digest in registry.inventory():
+                existing=db.execute("SELECT 1 FROM control_plugin_versions WHERE plugin_id=? AND version=?",
+                                    (plugin_id,version)).fetchone()
+                if existing is None:
+                    # v1-v4 tasks are already pinned. Do not bless a different
+                    # same-version manifest just because the catalog is new.
+                    for row in db.execute("SELECT spec FROM harness_tasks WHERE plugin_id=?",
+                                          (plugin_id,)).fetchall():
+                        spec=json.loads(row["spec"])
+                        if spec["version"]==version and spec["manifest_hash"]!=digest:
+                            raise ValueError("plugin manifest mismatch with existing task")
+                    db.execute("INSERT INTO control_plugin_versions VALUES(?,?,?,'enabled')",
+                               (plugin_id,version,digest))
+                self._require_plugin_catalog(db,plugin_id,version)
+
+    def _require_plugin_catalog(self, db, plugin_id, version):
+        plugin=self._registry.resolve(plugin_id,version)
+        row=db.execute("SELECT * FROM control_plugin_versions WHERE plugin_id=? AND version=?",
+                       (plugin_id,version)).fetchone()
+        if row is None or row["manifest_hash"]!=plugin.manifest_hash:
+            raise ValueError("plugin manifest mismatch; register a new version")
+        return row
+
+    def plugin_inventory(self):
+        """Host inventory includes persisted state even for unloaded versions."""
+        with self._store._tx(require_exclusive=True) as db:
+            loaded={(p,v) for p,v,_ in self._registry.inventory()}
+            return [{**dict(row),"loaded":(row["plugin_id"],row["version"]) in loaded}
+                    for row in db.execute("SELECT * FROM control_plugin_versions ORDER BY plugin_id,version").fetchall()]
+
+    def set_plugin_state(self, plugin_id, version, state):
+        """Host admission control, not code unload or forced task interruption."""
+        if state not in ("enabled","draining","disabled"):
+            raise ValueError("invalid plugin state")
+        with self._store._tx(require_exclusive=True) as db:
+            self._require_plugin_catalog(db,plugin_id,version)
+            if state=="disabled":
+                for row in db.execute("""SELECT spec FROM harness_tasks WHERE plugin_id=?
+                    AND status NOT IN ('succeeded','cancelled')""",(plugin_id,)).fetchall():
+                    if json.loads(row["spec"])["version"]==version:
+                        raise ValueError("plugin has unfinished tasks; drain or cancel first")
+            db.execute("UPDATE control_plugin_versions SET state=? WHERE plugin_id=? AND version=?",
+                       (state,plugin_id,version))
+            self._event(db,None,"plugin_state_changed","allowed",subject=f"{plugin_id}@{version}:{state}")
 
     @staticmethod
     def _event(db, principal, action, outcome, task_id=None, *, subject=None, binding=None):
@@ -335,6 +384,8 @@ class ManagedRuntime:
                                       (plane._actor(db, p.tenant, reviewer), "reviewer")):
                 plane._role(participant, role)
                 plane._grant(participant, plugin_id, version, tools)
+            if plane._require_plugin_catalog(db,plugin_id,version)["state"]!="enabled":
+                raise PermissionError("plugin version is not accepting new tasks")
             cap = db.execute("SELECT * FROM control_tenants WHERE tenant=?", (p.tenant,)).fetchone()
             calls = _bounded_int(spec.get("max_calls", 1), 0, 100)
             active = db.execute("""SELECT count(*) AS active FROM control_assignments a JOIN harness_tasks t ON t.id=a.task_id

@@ -4,12 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quant-harness"
-version = "0.15.0"
+version = "0.16.0"
 description = "Domain-neutral Agent Harness with pluggable business capabilities"
 requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
+harness-sdk = "harness_sdk.__main__:main"
 harness-service = "harness_service.__main__:main"
 
 [project.optional-dependencies]
@@ -23,4 +24,7 @@ agent = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["harness_core*", "harness_plugins*", "quant_harness*", "harness_service*"]
+include = ["harness_core*", "harness_plugins*", "quant_harness*", "harness_service*", "harness_sdk*"]
+
+[tool.setuptools.package-data]
+"harness_plugins.knowledge" = ["manifest.json", "fixture.json", "skills/*/SKILL.md"]

@@ -1,5 +1,7 @@
 # H3b-1：可替换关系型持久化（v0.10.0）
 
+> 当前 v0.16.0 受管存储为 schema v5，旧 v1–v4 必须按 [SDK 与 v5 离线升级指南](plugin-sdk.md) 升级；本文旧版 schema 描述为历史记录。
+
 当前 v0.14.0 的受管 v1/v2/v3 schema 须停旧 API/Worker/Host、备份并 [显式 upgrade 至 v4](resource-governance.md)。
 
 目的：让通用 Harness API、Worker、控制平面、模型预算、审计与任务队列可选择 SQLite 或 PostgreSQL，业务插件和 Agent adapter 使用原有契约。默认本地 SQLite 保留，无必装第三方依赖；PostgreSQL 是可选后端，而不是另一份 Harness 业务代码。

@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "skill": "inspect",
+      "context": {
+        "documents": [
+          {
+            "id": "D1",
+            "category": "policy"
+          },
+          {
+            "id": "D2",
+            "category": "guide"
+          }
+        ]
+      },
+      "tool": "knowledge_counts",
+      "arguments": {},
+      "expected": {
+        "total": 2,
+        "categories": {
+          "guide": 1,
+          "policy": 1
+        }
+      }
+    },
+    {
+      "skill": "inspect",
+      "context": {
+        "documents": [
+          {
+            "id": "D1",
+            "category": "policy"
+          },
+          {
+            "id": "D2",
+            "category": "guide"
+          }
+        ]
+      },
+      "tool": "knowledge_lookup",
+      "arguments": {
+        "document_id": "D1"
+      },
+      "expected": {
+        "found": true,
+        "document": {
+          "id": "D1",
+          "category": "policy"
+        }
+      }
+    }
+  ]
+}

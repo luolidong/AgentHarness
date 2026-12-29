@@ -86,7 +86,14 @@ def load_deployment(path):
         raise ValueError("unsupported deployment version")
     registry=PluginRegistry()
     for ref in _list(doc["plugins"]):
-        registry.register(_factory(ref)())
+        if isinstance(ref,dict):
+            from harness_sdk import load_plugin
+            value=_keys(ref,{"manifest"})["manifest"]
+            if not isinstance(value,str) or not value:
+                raise ValueError("manifest path required")
+            registry.register(load_plugin(Path(path).parent/value))
+        else:
+            registry.register(_factory(ref)())
     catalog=AdapterCatalog()
     routes=set()
     for value in _list(doc["routes"]):

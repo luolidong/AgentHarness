@@ -71,7 +71,12 @@ def main(argv=None):
     guard.add_argument("--failure-threshold",default=0,type=int)
     guard.add_argument("--cooldown-seconds",default=60,type=int)
     guard.add_argument("--max-latency-ms",default=0,type=int)
-    for command in (init,serve,worker,recover,revoke,upgrade,admission,guard):
+    plugins=subs.add_parser("plugins",help="Host: list versioned plugin inventory")
+    state=subs.add_parser("plugin-state",help="Host: change plugin admission state")
+    state.add_argument("--plugin-id",required=True)
+    state.add_argument("--version",required=True)
+    state.add_argument("--state",required=True,choices=("enabled","draining","disabled"))
+    for command in (init,serve,worker,recover,revoke,upgrade,admission,guard,plugins,state):
         storage=command.add_mutually_exclusive_group(required=command is not init)
         if command is not init:
             storage.add_argument("--db",type=Path,help="Existing local SQLite database")
@@ -111,6 +116,11 @@ def main(argv=None):
             events=JsonEvents(sys.stderr)
         if args.command=="upgrade":
             print(json.dumps({"status":"upgraded","storage_version":CONTROL_STORAGE_VERSION}))
+        elif args.command=="plugins":
+            print(json.dumps(plane.plugin_inventory()))
+        elif args.command=="plugin-state":
+            plane.set_plugin_state(args.plugin_id,args.version,args.state)
+            print(json.dumps({"status":"configured","state":args.state}))
         elif args.command=="admission":
             print(json.dumps(queue.configure_admission(args.max_claimed,tenant=args.tenant)))
         elif args.command=="route-guard":

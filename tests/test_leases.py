@@ -290,7 +290,7 @@ while True: time.sleep(1)
         q=RelationalTaskQueue(plane,[self.profile])
         self.assertIsNone(q.get(self.tokens["requester"],legacy["id"])["lease"])
         with plane._store._tx() as db:
-            self.assertEqual(db.execute("SELECT version FROM control_mode").fetchone()["version"],4)
+            self.assertEqual(db.execute("SELECT version FROM control_mode").fetchone()["version"],5)
         claim=q.claim(self.tokens["worker"])
         self.assertIsNone(claim.fence)
 

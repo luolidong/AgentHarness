@@ -1,0 +1,1 @@
+{"version": 1, "plugin_id": "knowledge", "plugin_version": "1.0.0", "api_version": "1", "factory": "harness_plugins.knowledge:knowledge_plugin", "manifest_hash": "19d85d61ef2bdffcb40c41b27ba6d4173175f88123b55f7767fe5e92bba454f0"}
