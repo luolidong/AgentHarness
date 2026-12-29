@@ -2,6 +2,8 @@
 !Dockerfile
 !harness_core/
 !harness_core/**
+!harness_sdk/
+!harness_sdk/**
 !harness_plugins/
 !harness_plugins/**
 !quant_harness/
