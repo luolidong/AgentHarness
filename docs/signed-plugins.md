@@ -1,6 +1,6 @@
 # H3b-8 · 签名制品与受限独立进程（v0.17.0）
 
-> 当前 v0.18.0 使用 schema v6；旧 v1–v5 按 [企业管理升级指南](enterprise-management.md) 离线升级，本文旧版 schema 描述为历史。
+> 当前 v0.20.0 使用 schema v7；旧 v1–v6 按 [H4 升级指南](controlled-actions.md) 离线升级，本文旧版 schema 描述为历史。
 
 本阶段给通用 Harness 的 Plugin SDK 增加可验证交付和独立进程执行，不在核心增加任何领域分支。Plugin 仍是业务发布单元，Skill、Tool、Subagent 仍是能力描述。原有受管审批、工具预算、模型预算与任务持久化不变。
 

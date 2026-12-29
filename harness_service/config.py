@@ -56,10 +56,25 @@ class Deployment:
     tenants: tuple
     principals: tuple
     identity_verifier: object = None
+    action_specs: tuple = ()
+    action_policies: tuple = ()
 
     def open(self, db=None, *, backend=None, initialize=None, upgrade=False):
         plane=ControlPlane(self.registry,db,backend=backend,initialize=initialize,upgrade=upgrade,identity_verifier=self.identity_verifier)
-        return plane,RelationalTaskQueue(plane,self.profiles),self.catalog
+        queue=RelationalTaskQueue(plane,self.profiles)
+        if self.action_specs:
+            from harness_core.actions import ActionService
+            queue.actions=ActionService(plane,self.action_specs)
+        return plane,queue,self.catalog
+
+    def configure_actions(self,plane):
+        from harness_core.actions import ActionService
+        service=ActionService(plane,self.action_specs)
+        with plane._store._tx(require_exclusive=True):
+            for policy in self.action_policies:
+                service.configure(
+                    policy["tenant"],policy["action_key"],**{k:v for k,v in policy.items() if k not in ("tenant","action_key")})
+
 
     def provision(self,plane):
         tokens={}
@@ -76,6 +91,7 @@ class Deployment:
                     plane.bind_external_identity(fields["tenant"],fields["actor"],external)
                 else:
                     tokens[fields["tenant"]+"."+fields["actor"]]=token
+            self.configure_actions(plane)
         return tokens
 
 
@@ -87,7 +103,7 @@ def load_deployment(path):
     def invalid_constant(_):
         raise ValueError("nonfinite deployment value")
     doc=json.loads(raw.decode("utf-8"),object_pairs_hook=_pairs,parse_constant=invalid_constant)
-    _keys(doc,{"version","plugins","routes","profiles","tenants","principals"},{"require_signed_plugins","identity_provider"})
+    _keys(doc,{"version","plugins","routes","profiles","tenants","principals"},{"require_signed_plugins","identity_provider","actions"})
     if type(doc["version"]) is not int or doc["version"]!=1:
         raise ValueError("unsupported deployment version")
     verifier=None
@@ -102,6 +118,8 @@ def load_deployment(path):
     strict=doc.get("require_signed_plugins",False)
     if type(strict) is not bool:
         raise ValueError("require_signed_plugins must be boolean")
+    if strict and "actions" in doc:
+        raise ValueError("signed-only deploy cannot load trusted local action factories")
     if strict and any(not isinstance(ref,dict) or set(ref)!={"signed_bundle"} for ref in refs):
         raise ValueError("signed plugins required")
     for ref in refs:
@@ -189,4 +207,34 @@ def load_deployment(path):
                 raise ValueError("profile requires assigned worker and reviewer identities")
         names.add(profile.name)
         profiles.append(profile)
-    return Deployment(registry,catalog,tuple(profiles),tuple(tenants),tuple(principals),verifier)
+    specs=[];policies=[]
+    if "actions" in doc:
+        from harness_core.actions import ActionSpec
+        action_doc=_keys(doc["actions"],{"factories","policies"})
+        keys=set()
+        for ref in _list(action_doc["factories"]):
+            f=_keys(ref,{"factory","config"})
+            if not isinstance(f["config"],dict):
+                raise ValueError("action factory requires Host configuration object")
+            from harness_core.contracts import encode
+            config=json.loads(encode(f["config"],16384))
+            built=_factory(f["factory"])(config)
+            if not isinstance(built,(list,tuple)) or not 1<=len(built)<=32:
+                raise ValueError("action factory must return bounded ActionSpec sequence")
+            for spec in built:
+                if not isinstance(spec,ActionSpec) or spec.key in keys:
+                    raise ValueError("invalid/duplicate action spec")
+                specs.append(spec);keys.add(spec.key)
+        if len(specs)>100: raise ValueError("action catalog too large")
+        seen=set()
+        for value in _list(action_doc["policies"],1000):
+            p=_keys(value,{"tenant","action_key","requester","reviewer","worker"},{"max_open","lease_seconds"})
+            if (p["tenant"] not in tenant_names or p["action_key"] not in keys
+                or (p["tenant"],p["action_key"]) in seen):
+                raise ValueError("invalid action policy")
+            for role in ("requester","reviewer","worker"):
+                if roles.get((p["tenant"],p[role]))!=role:
+                    raise ValueError("action requires assigned participant roles")
+            _bounded_int(p.get("max_open",20),1,1000);_bounded_int(p.get("lease_seconds",60),3,3600)
+            seen.add((p["tenant"],p["action_key"]));policies.append(dict(p))
+    return Deployment(registry,catalog,tuple(profiles),tuple(tenants),tuple(principals),verifier,tuple(specs),tuple(policies))

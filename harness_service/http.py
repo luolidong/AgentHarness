@@ -179,6 +179,40 @@ class _Handler(BaseHTTPRequestHandler):
             if audit:
                 self._route_name="admin_audit"
                 return 200,queue.session(token).audit_page(after=int(audit.group(1)))
+        if path=="/v1/actions" or path.startswith("/v1/actions/"):
+            actions=getattr(queue,"actions",None)
+            if actions is None:
+                raise _HttpError(404,"not_found")
+            self._route_name="actions"
+            if path=="/v1/actions":
+                if method=="GET":
+                    return 200,actions.list(token)
+                keys=self.headers.get_all("Idempotency-Key") or []
+                spec=self._body()
+                if len(keys)!=1 or set(spec)!={"action_key","arguments"}:
+                    raise ValueError("invalid action submit")
+                return 202,actions.submit(token,keys[0],spec["action_key"],spec["arguments"])
+            action=re.fullmatch(r"/v1/actions/("+TASK_ID+r")(/review|/compensate|/cancel)?",path)
+            if action:
+                aid,suffix=action.group(1),action.group(2)
+                if method=="GET" and not suffix:
+                    return 200,actions.get(token,aid)
+                if method=="POST" and suffix=="/review":
+                    spec=self._body()
+                    if set(spec)!={"binding","approve"}:
+                        raise ValueError("invalid action review")
+                    return 202,actions.review(token,aid,spec["binding"],spec["approve"])
+                if method=="POST" and suffix=="/cancel":
+                    if self._body():
+                        raise ValueError("empty object required")
+                    return 202,actions.cancel(token,aid)
+                if method=="POST" and suffix=="/compensate":
+                    spec=self._body()
+                    keys=self.headers.get_all("Idempotency-Key") or []
+                    if len(keys)!=1 or set(spec)!={"action_key"}:
+                        raise ValueError("invalid compensation request")
+                    return 202,actions.compensate(token,keys[0],aid,spec["action_key"])
+            raise _HttpError(404,"not_found")
         if path=="/v1/tasks":
             self._route_name="tasks"
             if method=="GET":

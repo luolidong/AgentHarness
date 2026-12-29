@@ -1,6 +1,6 @@
 # H3b-7：通用 Plugin SDK（v0.16.0）
 
-> 当前 v0.18.0 使用 schema v6；旧 v1–v5 按 [企业管理升级指南](enterprise-management.md) 离线升级，本文旧版 schema 描述为历史。
+> 当前 v0.20.0 使用 schema v7；旧 v1–v6 按 [H4 升级指南](controlled-actions.md) 离线升级，本文旧版 schema 描述为历史。
 
 > v0.17.0 新增可选 [Ed25519 签名与 Linux 独立进程执行](signed-plugins.md)，本文描述旧的可信进程内模式；schema 仍为 v5。
 

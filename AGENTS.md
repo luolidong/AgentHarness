@@ -9,7 +9,7 @@
 - H3b-4 运行指标只允许 auditor 读取本租户聚合；Host 日志只允许固定字段/枚举与系统生成 ID，不含 payload/凭证/原始异常；Worker 并发仅为本进程上限，不替代持久租户配额或 fencing。存储结果不确定时不自动重放事务、模型或结算；使用有界退避后按正常 scheduler 获取任务。
 - H3b-5 schema v4 需停旧进程后显式升级；PG 先取共享 schema advisory lock，再按认证租户行锁，Host 只取独占 schema 锁；禁止 scoped 事务切换租户、嵌套 Host 写入、热路径 DDL。领取限额同事务持久检查，全局上限启用时再取 singleton 行锁；预约限流与熔断按租户/固定 route，不重放、不改写已 pin 任务策略；软截止不等于中断模型传输。
 - H3b-6 网络 Provider 只允许 Host 固定 endpoint/model/route；不把密钥、原始异常、提示或响应写入传输日志或 CLI argv；禁用重定向与隐式重试；进程级本地总截止/租约失效取消不保证上游已开始请求停止。恢复只在独立测试部署中验证，生产恢复前必须停止旧进程并隔离旧数据库和执行者。
-- 业务插件使用统一 Tool/Skill/Task、权限审批与审计；必须有契约和非量化案例测试。当前仅可信 Host 注册的有限只读工具，不支持外部副作用。
+- 业务插件使用统一 Tool/Skill/Task、权限审批与审计；必须有契约和非量化案例测试。Agent Tool 仅支持可信 Host 注册的有限只读能力；外部写入只能通过 H4 独立 Action 通道。
 - 量化案例继续遵守双平面边界：quant 不导入 harness 或 LLM；模型不能直接访问交易凭据、真实订单接口或修改硬风控。
 - 默认离线研究/模拟环境；不自动连接真实资金。
 - 新行为先测试；执行 `python -m unittest discover -s tests -v` 和 `python -m quant_harness`。
@@ -25,3 +25,6 @@
 - H3b-9 schema v6 离线升级。外部访问令牌仅以 Host 固定 issuer/audience/Ed25519 公钥和本地持久 subject 绑定认证；不得信任 token role/tenant/grants，禁止外部 worker 绑定与公开签发/Host 管理写接口。撤权、身份到期与 scoped 操作同事务校验。管理视图和审计仅 tenant auditor 可读；不暴露 subject、凭证、密钥、原始数据。命名密钥仅可信 Host route 文件引用；不等于恶意插件沙箱。
 
 - H3b-10 运行验收只允许独立临时 SQLite 或显式确认的 PostgreSQL 测试集群随机 schema；禁止对业务数据库注入故障。监控仅本租户 auditor、固定枚举标签和聚合值；不把未知用量当作已核实零费用、不伪造 histogram 或生产 SLO。API/Worker 进程故障接管不等于数据库 HA 或跨主机验收。
+
+
+- H4 schema v7 停旧进程显式离线升级；默认 Action 不启用。Action policy 精确版本且持久不可变、独立 requester/reviewer/worker，全部风险级别须审批。事务 outbox 先持久领取再调用；租约过期/不确定外部结果绝不重新 ready，禁止 adapter 隐式重试；Host 停旧执行器后只读查原 key 正向收据，未知不解封。补偿独立审批、复制原参数、绑定 parent，不允许自动回滚或真实交易。Action factory 仅可信 Host，签名专用部署拒绝未签名 Action；不宣称 exactly-once 或远端强制取消。恢复旧备份前隔离旧执行器，Action 保持禁用并先完成外部对账。

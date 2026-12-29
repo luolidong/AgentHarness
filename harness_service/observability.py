@@ -8,7 +8,7 @@ _WORKER_EVENTS={"worker_claimed","worker_settled","worker_failed","worker_lease_
                 "worker_storage_backoff"}
 _QUEUE_STATES={"ready","claimed","parked","blocked","done"}
 _HTTP_ROUTES={"livez","readyz","healthz","tasks","metrics","operations","task",
-              "pending","execution","result","review","cancel","retry","unmatched","busy","admin_console","admin_overview","admin_audit","prometheus"}
+              "pending","execution","result","review","cancel","retry","unmatched","busy","admin_console","admin_overview","admin_audit","prometheus","actions"}
 
 
 def _identifier(value):
@@ -77,6 +77,8 @@ def prometheus_text(report):
         ("harness_tasks","tasks",("created","running","waiting_approval","failed","succeeded","cancelled","other")),
         ("harness_model_attempts","model_attempts",("reserved","succeeded","failed","overrun","other"))):
         family(name,[('{state="'+state+'"}',report[key][state]) for state in labels])
+    from harness_core.actions import ACTION_STATES
+    family("harness_actions",[('{state="'+state+'"}',report["actions"][state]) for state in (*ACTION_STATES,"other")])
     for key in ("enrolled","active_claims","expired_claims","unleased_claims","missing_fence_claims","recoveries"):
         family("harness_leases_"+key,[("",report["leases"][key])])
     for key in ("attempts","reported_attempts","unreported_attempts","reported_input_tokens","reported_output_tokens",

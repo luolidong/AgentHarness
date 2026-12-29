@@ -6,10 +6,11 @@ import re
 import tempfile
 
 from harness_core import ControlPlane, PluginRegistry
+from harness_core.actions import ActionSpec, ActionAdapter
 from harness_core.contracts import (API_VERSION, Field, PluginSpec, SkillSpec, SubagentSpec,
     ToolSpec, encode, MAX_RESULT_BYTES, _name, _version)
 
-__all__ = ["API_VERSION","Field","PluginSpec","SkillSpec","SubagentSpec","ToolSpec",
+__all__ = ["API_VERSION","Field","PluginSpec","SkillSpec","SubagentSpec","ToolSpec","ActionSpec","ActionAdapter",
            "load_skill","describe","load_plugin","verify_fixture","scaffold"]
 
 
@@ -192,7 +193,7 @@ build-backend = "setuptools.build_meta"
 name = "{plugin_id}-harness-plugin"
 version = "1.0.0"
 requires-python = ">=3.11"
-dependencies = ["quant-harness>=0.19,<0.20"]
+dependencies = ["quant-harness>=0.20,<0.21"]
 
 [tool.setuptools.package-data]
 "{package}" = ["skills/*/SKILL.md"]

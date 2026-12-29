@@ -66,7 +66,9 @@ Host 模型配置（HARNESS_HTTP_MODEL_CONFIG）可增设 secrets 字典，route
 
 路径相对模型配置文件，未知引用或同时指定 api_key_file 拒绝。兼容旧 api_key_file。仅固定路由在 HTTP 传输子进程读取本地密钥文件，API、任务、插件、管理视图不接收密钥值。Host 负责权限和轮换（原子替换文件）；不是 Vault/KMS、动态密钥、自动轮换或秘密沙箱。同 UID 的可信插件仍可能访问其文件权限内的文件，生产部署需独立 OS 隔离。
 
-## schema v6 升级
+## schema v6 升级（历史）
+
+> 当前 v0.20 使用 schema v7，请按 [H4 离线升级指南](controlled-actions.md) 执行。下文为 v0.18 历史说明。
 
 1. 停止全部旧 API、Worker、Host 管理进程，确认执行者停止，备份数据库、配置和插件版本。
 2. 使用原部署配置和新二进制运行：

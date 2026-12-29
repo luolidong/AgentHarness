@@ -88,7 +88,18 @@ def main(argv=None):
     audit.add_argument("--token-file",type=Path,required=True)
     audit.add_argument("--after",type=int,default=0)
     audit.add_argument("--limit",type=int,default=100)
-    for command in (init,serve,worker,recover,revoke,upgrade,admission,guard,plugins,state,rollback,binding,audit):
+    action_config=subs.add_parser("action-configure",help="Host: install immutable action policies from trusted config")
+    action_state=subs.add_parser("action-state",help="Host: enable or pause action policy")
+    action_state.add_argument("--tenant",required=True)
+    action_state.add_argument("--action-key",required=True)
+    action_state.add_argument("--state",required=True,choices=("enabled","disabled"))
+    action_worker=subs.add_parser("action-worker",help="Dispatch one approved outbox item; never replay uncertain writes")
+    action_worker.add_argument("--token-file",type=Path,required=True)
+    action_reconcile=subs.add_parser("action-reconcile",help="Host: read-only lookup after old dispatcher stopped")
+    action_reconcile.add_argument("--tenant",required=True)
+    action_reconcile.add_argument("--action-id",required=True)
+    action_reconcile.add_argument("--confirmed-stopped",action="store_true",required=True)
+    for command in (init,serve,worker,recover,revoke,upgrade,admission,guard,plugins,state,rollback,binding,audit,action_config,action_state,action_worker,action_reconcile):
         storage=command.add_mutually_exclusive_group(required=command is not init)
         if command is not init:
             storage.add_argument("--db",type=Path,help="Existing local SQLite database")
@@ -149,6 +160,23 @@ def main(argv=None):
             plane.configure_route_guard(args.tenant,args.route,max_calls_per_minute=args.max_calls_per_minute,
                 failure_threshold=args.failure_threshold,cooldown_seconds=args.cooldown_seconds,max_latency_ms=args.max_latency_ms)
             print(json.dumps({"status":"configured"}))
+        elif args.command.startswith("action-"):
+            actions=getattr(queue,"actions",None)
+            if actions is None or deployment is None:
+                raise ValueError("explicit action configuration required")
+            if args.command=="action-configure":
+                deployment.configure_actions(plane)
+                print(json.dumps({"status":"configured"}))
+            elif args.command=="action-state":
+                actions.set_enabled(args.tenant,args.action_key,args.state=="enabled")
+                print(json.dumps({"status":"configured"}))
+            elif args.command=="action-worker":
+                with args.token_file.open("rb") as file:
+                    raw=file.read(8193)
+                print(json.dumps({"processed":actions.run_once(raw.decode().strip())}))
+            elif args.command=="action-reconcile":
+                view=actions.reconcile(args.tenant,args.action_id,confirmed_stopped=args.confirmed_stopped)
+                print(json.dumps({k:view[k] for k in ("id","state","receipt_hash")}))
         elif args.command=="serve":
             with make_server(queue,args.host,args.port,events=events,max_connections=args.http_concurrency) as server:
                 print(json.dumps({"status":"listening","port":server.server_port}),flush=True)

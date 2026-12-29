@@ -20,7 +20,7 @@ from harness_core.store import RelationalTaskStore
 from harness_core.storage import SQLiteBackend
 from harness_core import fencing, checkpoints
 
-CONTROL_STORAGE_VERSION = 6
+CONTROL_STORAGE_VERSION = 7
 
 ROLES = {"requester", "worker", "reviewer", "auditor"}
 
@@ -54,21 +54,21 @@ class _ManagedStore(RelationalTaskStore):
                     raise ValueError("bootstrap managed storage first")
                 if tables:
                     raise ValueError("use a new database/schema; legacy storage cannot be silently converted")
-                db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=6))")
-                db.execute("INSERT INTO control_mode VALUES(6)")
+                db.execute("CREATE TABLE control_mode(version INTEGER PRIMARY KEY CHECK(version=7))")
+                db.execute("INSERT INTO control_mode VALUES(7)")
             else:
                 version = db.execute("SELECT version FROM control_mode").fetchone()
-                if version is None or version["version"] not in (1,2,3,4,5,6):
+                if version is None or version["version"] not in (1,2,3,4,5,6,7):
                     raise ValueError("unknown control database version")
                 if version["version"]!=CONTROL_STORAGE_VERSION:
                     if not upgrade:
                         raise ValueError("offline managed storage upgrade required")
                     # Offline additive upgrade. Old binaries must be stopped
-                    # before opening v6; they reject this marker on restart.
-                    db.execute("CREATE TABLE control_mode_v6(version INTEGER PRIMARY KEY CHECK(version=6))")
-                    db.execute("INSERT INTO control_mode_v6 VALUES(6)")
+                    # before opening v7; they reject this marker on restart.
+                    db.execute("CREATE TABLE control_mode_v7(version INTEGER PRIMARY KEY CHECK(version=7))")
+                    db.execute("INSERT INTO control_mode_v7 VALUES(7)")
                     db.execute("DROP TABLE control_mode")
-                    db.execute("ALTER TABLE control_mode_v6 RENAME TO control_mode")
+                    db.execute("ALTER TABLE control_mode_v7 RENAME TO control_mode")
             self._create_schema(db)
 
     @contextmanager
@@ -129,6 +129,8 @@ class ControlPlane:
                 FOREIGN KEY(tenant,worker) REFERENCES control_principals(tenant,actor),
                 FOREIGN KEY(tenant,reviewer) REFERENCES control_principals(tenant,actor))""")
             db.execute("""CREATE INDEX IF NOT EXISTS control_assignment_tenant ON control_assignments(tenant)""")
+            from harness_core.actions import schema as action_schema
+            action_schema(db)
             fencing.schema(db)
             checkpoints.schema(db)
             from harness_core.execution import _schema
@@ -440,7 +442,10 @@ class ManagedRuntime:
         _bounded_int(after,0,2**63-1);_bounded_int(limit,1,100)
         def read(db,p):
             self._plane._role(p,"auditor")
-            rows=db.execute("""SELECT sequence,actor,role,action,outcome,task_id,at FROM control_audit
+            rows=db.execute("""SELECT sequence,actor,role,action,outcome,task_id,at,
+                CASE WHEN action IN ('action_proposed','action_approved','action_rejected','action_reserved',
+                'action_cancelled','action_claim_expired','action_succeeded','action_uncertain','action_reconciled','action_still_uncertain')
+                THEN subject ELSE NULL END AS action_id FROM control_audit
                 WHERE tenant=? AND sequence>? ORDER BY sequence LIMIT ?""",(p.tenant,after,limit)).fetchall()
             events=[dict(r) for r in rows]
             return {"events":events,"next_cursor":events[-1]["sequence"] if events else after}

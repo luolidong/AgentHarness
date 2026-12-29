@@ -310,10 +310,12 @@ class RelationalTaskQueue:
                 FROM service_jobs j JOIN execution_attempts e ON e.task_id=j.task_id WHERE j.tenant=?""",(p.tenant,)).fetchone()
             usage={k:int(v) for k,v in dict(usage).items()}
             usage["unreported_attempts"]=usage["attempts"]-usage["reported_attempts"]
+            from harness_core.actions import ACTION_STATES
+            actions=grouped("SELECT state AS category,count(*) AS n FROM action_outbox WHERE tenant=? GROUP BY state",ACTION_STATES)
             return {"observed_at_ms":now,"queue":queue,"tasks":tasks,"blocked_reasons":blocked,
                     "leases":{k:int(v) for k,v in dict(leases).items()},
                     "admission":{"max_claimed":self._tenant_limit(db,p.tenant)},
-                    "model_attempts":attempts,"model_usage":usage,
+                    "model_attempts":attempts,"model_usage":usage,"actions":actions,
                     "model_latency_ms":{"count":n,"sum":int(latency["total"] or 0),
                         "min":int(latency["low"]) if n else None,"max":int(latency["high"]) if n else None}}
         return self.session(token)._op("service_operations",op)
