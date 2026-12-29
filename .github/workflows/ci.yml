@@ -128,6 +128,10 @@ jobs:
           python -c "import psycopg,deepagents,os; assert os.environ['HARNESS_TEST_POSTGRES_DSN']"
           python -m unittest discover -s tests -v
 
+      - name: Disposable synchronous replica and manual promotion drill
+        run: |
+          python -m examples.postgres_failover --pg-bin-dir "$(pg_config --bindir)" --confirmed-isolated-host
+
   release-package:
     runs-on: ubuntu-latest
     timeout-minutes: 10

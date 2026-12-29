@@ -87,3 +87,18 @@ class ClusterAcceptanceTest(unittest.TestCase):
         report=acceptance(rounds=1,batch=6,max_p95_ms=1)
         self.assertEqual(report["completed"],6)
         self.assertFalse(report["gate_passed"])
+
+    def test_duration_cap_fails_closed(self):
+        from examples.cluster_acceptance import acceptance
+        report=acceptance(rounds=1,batch=6,duration_seconds=60)
+        self.assertFalse(report["duration_met"])
+        self.assertFalse(report["gate_passed"])
+        self.assertEqual(report["rounds_completed"],1)
+
+    def test_duration_configuration_validation(self):
+        from examples.cluster_acceptance import acceptance
+        for kwargs in ({"duration_seconds":0},{"round_interval_seconds":1},
+                       {"duration_seconds":10,"round_interval_seconds":-1},
+                       {"rounds":10000,"batch":96}):
+            with self.subTest(kwargs=kwargs),self.assertRaises(ValueError):
+                acceptance(**kwargs)

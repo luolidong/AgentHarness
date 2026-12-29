@@ -98,10 +98,15 @@ def _await_file(proc,path,deadline):
 
 
 def acceptance(*,dsn=None,rounds=2,batch=12,workers_per_tenant=2,max_p95_ms=60000,
-               min_tasks_per_second=0,round_timeout=90):
-    for value,lo,hi in ((rounds,1,1000),(batch,6,96),(workers_per_tenant,1,4),(round_timeout,10,300)):
+               min_tasks_per_second=0,round_timeout=90,duration_seconds=None,round_interval_seconds=0):
+    for value,lo,hi in ((rounds,1,10000),(batch,6,96),(workers_per_tenant,1,4),(round_timeout,10,300)):
         if type(value) is not int or not lo<=value<=hi:
             raise ValueError("acceptance workload out of bounds")
+    if (rounds*batch>100000 or
+            duration_seconds is not None and (type(duration_seconds) is not int or not 1<=duration_seconds<=172800) or
+            type(round_interval_seconds) is not int or not 0<=round_interval_seconds<=3600 or
+            duration_seconds is None and round_interval_seconds):
+        raise ValueError("invalid duration or workload cap")
     if batch%6:
         raise ValueError("batch must be divisible by six")
     for value,lo,hi in ((max_p95_ms,1,300000),(min_tasks_per_second,0,10000)):
@@ -155,7 +160,7 @@ def acceptance(*,dsn=None,rounds=2,batch=12,workers_per_tenant=2,max_p95_ms=6000
         _stop(api_a,force=True)
         same=_http(url_b,"/v1/tasks",token(first_tenant,"requester"),first_spec,"0-0")
         _require(same["id"]==first["id"])
-        _,url_a=api(2)
+        api_a,url_a=api(2)
         # A real separate claim-owner process acquires the first job. It is
         # killed before invocation; no mock clock or mutation of DB deadlines.
         worker_files={}
@@ -203,7 +208,12 @@ while True: time.sleep(1)
                 pending=rest
                 if pending:
                     time.sleep(.05)
+        # Start the soak clock only after both APIs and all workers launched.
+        workload_start=time.monotonic()
         for cycle in range(rounds):
+            if any(p.poll() is not None for p in [api_a,api_b,*runners]):
+                raise RuntimeError("acceptance process exited")
+            round_start=time.monotonic()
             records=[]
             deadline=time.monotonic()+round_timeout
             for i in range(batch):
@@ -232,6 +242,20 @@ while True: time.sleep(1)
             completed+=len(records);approved_count+=sum(int(r[2]) for r in records)
             for tenant,_,_,_,_ in records:
                 tenant_completed[TENANTS.index(tenant)]+=1
+            if duration_seconds is not None:
+                remaining=duration_seconds-(time.monotonic()-workload_start)
+                if remaining<=0:
+                    break
+                if cycle+1<rounds:
+                    until=min(round_start+round_interval_seconds,time.monotonic()+remaining)
+                    while time.monotonic()<until:
+                        if any(p.poll() is not None for p in [api_a,api_b,*runners]):
+                            raise RuntimeError("acceptance process exited during pacing")
+                        time.sleep(min(.5,max(0,until-time.monotonic())))
+        workload_elapsed=time.monotonic()-workload_start
+        duration_met=duration_seconds is None or workload_elapsed>=duration_seconds
+        if any(p.poll() is not None for p in [api_a,api_b,*runners]):
+            raise RuntimeError("acceptance process exited")
         elapsed=time.monotonic()-start
         reports=[_http(url_b,"/v1/operations",token(t,"auditor")) for t in TENANTS]
         model_attempts=sum(p["model_attempts"]["succeeded"] for p in reports)
@@ -244,7 +268,9 @@ while True: time.sleep(1)
                      and report["leases"]["recoveries"]==int(i==0))
         p95=sorted(latencies)[math.ceil(.95*len(latencies))-1]
         rate=completed/elapsed
-        return {"backend":"postgresql" if dsn else "sqlite","rounds":rounds,"batch":batch,
+        return {"backend":"postgresql" if dsn else "sqlite","rounds":rounds,"rounds_completed":completed//batch,"batch":batch,
+                "duration_seconds":duration_seconds,"duration_met":duration_met,
+                "workload_elapsed_seconds":round(workload_elapsed,3),"round_interval_seconds":round_interval_seconds,
                 "api_replicas":2,"worker_processes":len(runners),"plugins":list(PLUGINS),
                 "completed":completed,"tenant_completed":tenant_completed,"approved_tools":approved_count,
                 "rejected_tools":completed-approved_count,"model_attempts":model_attempts,
@@ -254,7 +280,7 @@ while True: time.sleep(1)
                 "task_latency_ms":{"p50":round(sorted(latencies)[math.ceil(.5*len(latencies))-1],3),
                                    "p95":round(p95,3),"max":round(max(latencies),3)},
                 "thresholds":{"max_p95_ms":max_p95_ms,"min_tasks_per_second":min_tasks_per_second},
-                "gate_passed":p95<=max_p95_ms and rate>=min_tasks_per_second}
+                "gate_passed":duration_met and p95<=max_p95_ms and rate>=min_tasks_per_second}
 
 
 def main(argv=None):
@@ -263,6 +289,7 @@ def main(argv=None):
     p.add_argument("--workers-per-tenant",type=int,default=2)
     p.add_argument("--max-p95-ms",type=float,default=60000);p.add_argument("--min-tasks-per-second",type=float,default=0)
     p.add_argument("--round-timeout",type=int,default=90)
+    p.add_argument("--duration-seconds",type=int);p.add_argument("--round-interval-seconds",type=int,default=0)
     p.add_argument("--postgres-dsn-file",type=Path);p.add_argument("--confirmed-test-cluster",action="store_true")
     args=p.parse_args(argv)
     if bool(args.postgres_dsn_file)!=args.confirmed_test_cluster:
@@ -276,7 +303,8 @@ def main(argv=None):
                 raise ValueError("invalid test DSN")
             dsn=raw.decode().strip()
         report=acceptance(dsn=dsn,rounds=args.rounds,batch=args.batch,workers_per_tenant=args.workers_per_tenant,
-            max_p95_ms=args.max_p95_ms,min_tasks_per_second=args.min_tasks_per_second,round_timeout=args.round_timeout)
+            max_p95_ms=args.max_p95_ms,min_tasks_per_second=args.min_tasks_per_second,round_timeout=args.round_timeout,
+            duration_seconds=args.duration_seconds,round_interval_seconds=args.round_interval_seconds)
         print(json.dumps(report,indent=2,allow_nan=False))
         return 0 if report["gate_passed"] else 1
     except Exception:

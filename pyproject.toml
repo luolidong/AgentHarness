@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quant-harness"
-version = "1.0.0rc1"
+version = "1.0.0rc2"
 description = "Domain-neutral Agent Harness with pluggable business capabilities"
 requires-python = ">=3.11"
 dependencies = []
